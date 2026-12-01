@@ -55,3 +55,21 @@ def test_summary_counts() -> None:
     assert summary["skipped_weekend_days"] == 2
     assert summary["skipped_empty_days"] == 0
     assert summary["total_reported_hours"] == 35.0
+
+
+def test_parse_bittime_with_headers_and_single_spaces() -> None:
+    raw = """דף 1- דוח פיצול תקופתי (דו'ח בלבד) BIT-TIME
+עובד: ישראל ישראלי | חודש: 11/2026
+תאריך יום כניסה יציאה סטטוס שעות
+01/11/2026 א 08:00 17:00 רגיל 9.00
+06/11/2026 ו — — פנוי —
+30/11/2026 ב 08:00 17:00 עב-חוץ (לא מחושב) 9.00*
+סה"כ שעות לתקופה: 18.00
+"""
+    records = parse_attendance_text(raw)
+    assert len(records) == 3
+    assert records[0].action == "report"
+    assert records[0].status == "רגיל"
+    assert records[1].action == "skip_weekend"
+    assert records[2].status == "עב-חוץ (לא מחושב)"
+    assert records[2].hours == "9.00"

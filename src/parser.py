@@ -119,11 +119,25 @@ def _is_header_or_separator(cells: list[str]) -> bool:
     return False
 
 
+def _split_single_space_date_row(line: str) -> list[str]:
+    """Fallback splitter for PDF/web-pasted BIT-TIME rows separated by single spaces."""
+    parts = line.split()
+    if len(parts) < 5 or not DATE_RE.match(parts[0]):
+        return parts
+    # Last token may be hours (e.g. "9.00", "9.00*", "—")
+    last = parts[-1]
+    if re.fullmatch(r"(\d+(?:\.\d+)?\*?|[—\-–])", last) and len(parts) >= 6:
+        status = " ".join(parts[4:-1])
+        return [parts[0], parts[1], parts[2], parts[3], status, last]
+    return [parts[0], parts[1], parts[2], parts[3], " ".join(parts[4:])]
+
+
 def parse_attendance_text(raw_text: str) -> list[AttendanceRecord]:
     """Parse a raw attendance report into normalized AttendanceRecord objects.
 
     Supports tab-separated (Excel/table paste), pipe-separated (Markdown),
-    CSV, or multi-space aligned text.
+    CSV, or multi-space/single-space aligned text (e.g. BIT-TIME reports).
+    Non-date header, title, page-number, and summary lines are skipped.
     """
     records: list[AttendanceRecord] = []
     for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
@@ -134,6 +148,15 @@ def parse_attendance_text(raw_text: str) -> list[AttendanceRecord]:
         cells = _split_row(stripped)
         if _is_header_or_separator(cells):
             continue
+
+        # Skip report titles, page headers, employee metadata, and summary footers
+        # (lines that do not begin with a calendar date).
+        first_token = stripped.split()[0]
+        if not DATE_RE.match(cells[0].strip()) and not DATE_RE.match(first_token):
+            continue
+
+        if len(cells) < 5 and DATE_RE.match(first_token):
+            cells = _split_single_space_date_row(stripped)
 
         if len(cells) < 5:
             raise ValueError(
