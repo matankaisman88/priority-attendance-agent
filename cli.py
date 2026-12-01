@@ -24,6 +24,11 @@ def main() -> None:
         action="store_true",
         help="Run live against Chrome CDP (default is dry-run).",
     )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Reset mode: rewrite every reportable day from the report, even rows that already match.",
+    )
     args = parser.parse_args()
 
     raw_text = Path(args.file).read_text(encoding="utf-8")
@@ -34,6 +39,7 @@ def main() -> None:
         cdp_url=args.cdp_url,
         priority_url_substring=args.priority_url,
         dry_run=not args.execute,
+        overwrite_all=args.overwrite,
     )
     automator = PriorityAutomator(config)
     execution = automator.run(records)

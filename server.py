@@ -83,7 +83,23 @@ class AttendanceHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b"{}"
         return json.loads(raw.decode("utf-8"))
 
+    @staticmethod
+    def _dev_reload() -> None:
+        """Dev only (AGENT_DEV_RELOAD=1): reload automator code but keep the live Chrome CDP session."""
+        if os.environ.get("AGENT_DEV_RELOAD") != "1":
+            return
+        import importlib
+
+        import src.priority_automator as mod
+
+        session = mod._SHARED_CDP_SESSION
+        mod = importlib.reload(mod)
+        mod._SHARED_CDP_SESSION = session
+        globals()["PriorityAutomator"] = mod.PriorityAutomator
+        globals()["AutomatorConfig"] = mod.AutomatorConfig
+
     def do_GET(self) -> None:  # noqa: N802
+        self._dev_reload()
         if self.path in {"/", "/index.html"}:
             html = UI_FILE.read_bytes()
             self.send_response(HTTPStatus.OK)
@@ -101,6 +117,27 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, _check_chrome_cdp())
             return
 
+        if self.path.startswith("/api/debug-grid"):
+            from urllib.parse import parse_qs, urlparse
+
+            qs = parse_qs(urlparse(self.path).query)
+            shot = qs.get("shot", [None])[0]
+            try:
+                self._send_json(HTTPStatus.OK, PriorityAutomator().debug_grid(shot, qs.get("adv", ["0"])[0] == "1", qs.get("open", ["0"])[0] == "1"))
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            return
+
+        if self.path.startswith("/api/probe-day") and os.environ.get("AGENT_DEV_RELOAD") == "1":
+            from urllib.parse import parse_qs, urlparse
+
+            qs = parse_qs(urlparse(self.path).query)
+            try:
+                self._send_json(HTTPStatus.OK, PriorityAutomator().handle_probe(qs))
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            return
+
         if self.path == "/api/inspect-priority":
             try:
                 info = PriorityAutomator().inspect_dom()
@@ -112,6 +149,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def do_POST(self) -> None:  # noqa: N802
+        self._dev_reload()
         try:
             data = self._read_json_body()
         except json.JSONDecodeError as exc:
@@ -137,6 +175,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
         if self.path == "/api/run":
             raw_text = data.get("text", "")
             dry_run = bool(data.get("dry_run", True))
+            overwrite_all = bool(data.get("overwrite", False))
             cdp_url = str(data.get("cdp_url", "http://localhost:9222")).strip()
             priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()
 
@@ -151,6 +190,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
                 cdp_url=cdp_url,
                 priority_url_substring=priority_url,
                 dry_run=dry_run,
+                overwrite_all=overwrite_all,
             )
             automator = PriorityAutomator(config)
             try:

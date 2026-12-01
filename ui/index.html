@@ -285,6 +285,10 @@
             <input type="checkbox" id="dryRun" checked />
             <span id="dryRunLbl">הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)</span>
           </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="overwriteAll" />
+            <span id="overwriteLbl">איפוס מלא: דרוס את כל הימים לפי הדוח (גם ימים שכבר תואמים)</span>
+          </label>
           <button class="secondary" onclick="analyzePriority()" id="analyzeBtn">בדוק סטטוס בפריוריטי</button>
           <button class="primary" onclick="runAutomation()" id="runBtn">הפעל עדכון בפריוריטי</button>
         </div>
@@ -352,6 +356,7 @@
         uploadLbl: "העלה קובץ (CSV/TXT)",
         parseBtn: "נתח ואמת דוח",
         dryRunLbl: "הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)",
+        overwriteLbl: "איפוס מלא: דרוס את כל הימים לפי הדוח (גם ימים שכבר תואמים)",
         runBtn: "הפעל עדכון בפריוריטי",
         lTotal: 'סה"כ ימים', lReport: "ימים לדיווח", lSkip: "שישי/שבת (דילוג)", lHours: 'סה"כ שעות',
         actReport: "ידווח", actSkip: "דילוג (סופ\"ש)", actWarn: "חסרות שעות",
@@ -375,6 +380,7 @@
         uploadLbl: "Upload File (CSV/TXT)",
         parseBtn: "Parse & Validate",
         dryRunLbl: "Dry Run only (no changes in Priority)",
+        overwriteLbl: "Full reset: overwrite ALL days from the report (even days that already match)",
         runBtn: "Run Priority Update",
         lTotal: "Total Days", lReport: "Days to Report", lSkip: "Weekend Skipped", lHours: "Total Hours",
         actReport: "Report", actSkip: "Skip (Weekend)", actWarn: "Missing Times",
@@ -403,6 +409,7 @@
       document.getElementById("uploadLbl").textContent = t.uploadLbl;
       document.getElementById("parseBtn").textContent = t.parseBtn;
       document.getElementById("dryRunLbl").textContent = t.dryRunLbl;
+      document.getElementById("overwriteLbl").textContent = t.overwriteLbl;
       document.getElementById("runBtn").textContent = t.runBtn;
       document.getElementById("lTotal").textContent = t.lTotal;
       document.getElementById("lReport").textContent = t.lReport;
@@ -501,6 +508,10 @@
           badge = `<span class="badge b-report">${lang === "he" ? "מעודכן ✅" : "Updated ✅"}</span>`;
         } else if (d.status === "needs_update") {
           badge = `<span class="badge b-warn">${lang === "he" ? "חסר - לעדכון ⚡" : "Missing ⚡"}</span>`;
+        } else if (d.status === "mismatch") {
+          badge = `<span class="badge b-warn">${lang === "he"
+            ? `לא תואם ❗ (בפריוריטי ${d.found_entry}–${d.found_exit}, בדוח ${d.expected_entry}–${d.expected_exit})`
+            : `Mismatch ❗ (Priority ${d.found_entry}–${d.found_exit}, report ${d.expected_entry}–${d.expected_exit})`}</span>`;
         }
         return `<tr>
           <td>${d.date}</td>
@@ -556,16 +567,17 @@
           );
         } else if (a.overall_status === "partially_updated") {
           const pendingList = (a.pending_dates || []).join(", ");
+          const pendingCnt = (a.needs_update || 0) + (a.mismatched || 0);
           const actionBtn = `<button class="primary" onclick="runPartialFill()">${
             lang === "he"
-              ? `בצע מילוי חלקי (${a.needs_update} ימים חסרים בלבד)`
-              : `Run Partial Fill (${a.needs_update} missing days only)`
+              ? `בצע מילוי/תיקון (${pendingCnt} ימים: ${a.needs_update} חסרים, ${a.mismatched || 0} לא תואמים)`
+              : `Fill / Correct (${pendingCnt} days: ${a.needs_update} missing, ${a.mismatched || 0} mismatched)`
           }</button>`;
           showPriorityAlert(
             "warn",
             lang === "he"
-              ? `החודש מעודכן חלקית בפריוריטי: ${a.already_updated} ימים כבר מעודכנים, ${a.needs_update} ימים חסרים (${pendingList}). האם לבצע מילוי חלקי לימים החסרים בלבד?`
-              : `Partially updated in Priority: ${a.already_updated} days reported, ${a.needs_update} missing (${pendingList}). Fill missing days only?`,
+              ? `החודש מעודכן חלקית בפריוריטי: ${a.already_updated} ימים תואמים לדוח, ${a.needs_update} חסרים, ${a.mismatched || 0} לא תואמים לדוח (${pendingList}). לעדכן/לתקן אותם?`
+              : `Partially updated in Priority: ${a.already_updated} match the report, ${a.needs_update} missing, ${a.mismatched || 0} mismatched (${pendingList}). Fill/correct them?`,
             actionBtn
           );
         } else if (a.overall_status === "needs_update") {
@@ -596,10 +608,18 @@
       const cdp_url = document.getElementById("cdpUrl").value;
       const priority_url = document.getElementById("priorityUrl").value;
       const dry_run = document.getElementById("dryRun").checked;
+      const overwrite = document.getElementById("overwriteAll").checked;
+      if (!dry_run && overwrite) {
+        const ow = lang === "he"
+          ? "איפוס מלא: כל ימי העבודה בדוח ייכתבו מחדש בפריוריטי, גם ימים שכבר תואמים. לא יימחק דבר. להמשיך?"
+          : "Full reset: every work day in the report will be rewritten in Priority, even days that already match. Nothing is deleted. Continue?";
+        if (!confirm(ow)) return;
+        skipPartialConfirm = true;
+      }
       if (!dry_run && !skipPartialConfirm && lastAnalysis && lastAnalysis.overall_status === "partially_updated") {
         const msg = lang === "he"
-          ? `נמצא מילוי חלקי: ${lastAnalysis.already_updated} ימים כבר מעודכנים ו-${lastAnalysis.needs_update} ימים חסרים. לבצע מילוי חלקי לימים החסרים בלבד?`
-          : `Partial update detected: ${lastAnalysis.already_updated} already updated, ${lastAnalysis.needs_update} missing. Fill only the missing days?`;
+          ? `נמצא מילוי חלקי: ${lastAnalysis.already_updated} ימים תואמים, ${lastAnalysis.needs_update} חסרים, ${lastAnalysis.mismatched || 0} לא תואמים לדוח. לעדכן/לתקן אותם?`
+          : `Partial update detected: ${lastAnalysis.already_updated} match, ${lastAnalysis.needs_update} missing, ${lastAnalysis.mismatched || 0} mismatched. Fill/correct them?`;
         if (!confirm(msg)) return;
       }
       const logBox = document.getElementById("logBox");
@@ -614,7 +634,7 @@
         const res = await fetch("/api/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, cdp_url, priority_url, dry_run })
+          body: JSON.stringify({ text, cdp_url, priority_url, dry_run, overwrite })
         });
         const rawText = await res.text();
         try {
@@ -636,11 +656,13 @@
             const results = data.execution.results || [];
             const updatedCnt = results.filter(r => r.status === "updated").length;
             const locatedCnt = results.filter(r => r.status === "located").length;
+            const correctedCnt = results.filter(r => r.status === "corrected" || r.status === "overwritten").length;
+            const failedCnt = results.filter(r => r.status === "correction_failed" || r.status === "overwrite_failed").length;
             const skippedCnt = results.filter(r => r.status === "already_updated").length;
-            const notFoundCnt = results.filter(r => r.status === "not_found" || r.status === "click_error").length;
+            const notFoundCnt = results.filter(r => r.status === "not_found" || r.status === "click_error").length + failedCnt;
             const summaryMsg = lang === "he"
-              ? `הסתיים: ${updatedCnt} עודכנו, ${locatedCnt} אותרו, ${skippedCnt} כבר מעודכנים, ${notFoundCnt} לא נמצאו.`
-              : `Finished: ${updatedCnt} updated, ${locatedCnt} located, ${skippedCnt} already updated, ${notFoundCnt} not found.`;
+              ? `הסתיים: ${updatedCnt} עודכנו, ${correctedCnt} תוקנו, ${locatedCnt} אותרו, ${skippedCnt} כבר מעודכנים, ${notFoundCnt} לא נמצאו.`
+              : `Finished: ${updatedCnt} updated, ${correctedCnt} corrected, ${locatedCnt} located, ${skippedCnt} already updated, ${notFoundCnt} not found.`;
             showPriorityAlert(notFoundCnt > 0 ? "warn" : "ok", summaryMsg);
           }
           logBox.textContent = JSON.stringify(data, null, 2);

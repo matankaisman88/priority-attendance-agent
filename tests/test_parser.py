@@ -175,3 +175,43 @@ def test_missing_exit_derived_from_hours_in_tsv():
 def test_single_time_without_label_is_not_guessed():
     recs = parse_attendance_text("8/11/26 א 8:25 8.50\n")
     assert recs[0].action == "skip_empty"
+
+
+def test_classify_priority_row_detects_time_mismatch() -> None:
+    from src.priority_automator import PriorityAutomator
+
+    automator = PriorityAutomator()
+    row = "26/11/26 | 54,267 | קייסמן מתן | ה | 006:00 | 008:54 | -2.900 | 02:00 | 08:00 | ✔ | 006:00"
+    res = automator._classify_row_text(row, "08:00", "17:00")
+    assert res["status"] == "mismatch"
+    assert (res["found_entry"], res["found_exit"]) == ("02:00", "08:00")
+    # Same row matches its own times (also tolerating leading zeros)
+    assert automator._classify_row_text(row, "2:00", "08:00")["status"] == "already_updated"
+    # Without expected times behaviour is unchanged
+    assert automator._classify_row_text(row)["status"] == "already_updated"
+
+
+def test_same_date_ignores_leading_zeros_and_year_format() -> None:
+    from src.priority_automator import PriorityAutomator
+
+    assert PriorityAutomator._same_date("01/11/26", "1/11/2026")
+    assert not PriorityAutomator._same_date("11/11/26", "1/11/26")
+    assert not PriorityAutomator._same_date(None, "1/11/26")
+
+
+def test_classify_detects_extra_subform_rows_via_total() -> None:
+    from src.priority_automator import PriorityAutomator
+
+    # first/last match the report but the day total is inflated by an extra row
+    row = "26/11/26 | 54,267 | x | ה | 012:00 | 008:54 | 3.1 | 08:25 | 16:20 | ✔ | 012:00"
+    assert PriorityAutomator()._classify_row_text(row, "08:25", "16:20")["status"] == "mismatch"
+
+
+def test_overwrite_flag_defaults_off_and_is_reported_in_dry_run() -> None:
+    from src.parser import parse_attendance_text
+    from src.priority_automator import AutomatorConfig, PriorityAutomator
+
+    recs = parse_attendance_text("01/11/2026\tא\t08:00\t17:00\tרגיל\t9.00")
+    assert AutomatorConfig().overwrite_all is False
+    res = PriorityAutomator(AutomatorConfig(dry_run=True, overwrite_all=True)).run(recs)
+    assert res["overwrite_all"] is True and res["delete_allowed"] is False
