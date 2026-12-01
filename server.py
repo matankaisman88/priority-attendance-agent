@@ -208,6 +208,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
                 overwrite_all=overwrite_all,
                 reset_zero=reset_zero,
                 user_approved_delete=reset_zero,
+                progress_file=(str(LOG_DIR / "progress.log") if (not dry_run and LOG_DIR.mkdir(exist_ok=True) is None) else None),
             )
             automator = PriorityAutomator(config)
             try:

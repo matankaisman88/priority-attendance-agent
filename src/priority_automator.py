@@ -40,6 +40,7 @@ class AutomatorConfig:
     cdp_url: str = "http://localhost:9222"
     priority_url_substring: str = "https://priority.aman.co.il"
     dry_run: bool = True
+    progress_file: str | None = None  # append one line per finished day while a live run is in progress
     debug_dir: str | None = None  # developer diagnostics: save a screenshot per step into this folder
     reset_zero: bool = False  # "Delete reports": delete the report rows of the report's work days (needs user_approved_delete)
     overwrite_all: bool = False  # Reset mode: rewrite EVERY reportable day from the report, even if it already matches
@@ -119,6 +120,23 @@ class _PersistentCDPSession:
 
 
 _SHARED_CDP_SESSION = _PersistentCDPSession()
+
+
+class _ProgressList(list):
+    """List of per-day results that also appends one line per day to a progress file (developer/operator aid)."""
+
+    def __init__(self, path: str | None) -> None:
+        super().__init__()
+        self._path = path
+
+    def append(self, item: Any) -> None:  # noqa: D401
+        super().append(item)
+        if self._path:
+            try:
+                with open(self._path, "a", encoding="utf-8") as fh:
+                    fh.write(f"{item.get('date')} {item.get('status')} {str(item.get('note') or item.get('error') or '')[:120]}\n")
+            except Exception:
+                pass
 
 
 class PriorityAutomator:
@@ -266,11 +284,9 @@ class PriorityAutomator:
                         r"""() => Array.from(document.querySelectorAll('div, span, th, label'))
                             .some(el => { const r = el.getBoundingClientRect();
                                 if (!(r.width > 0 && r.height > 0 && (el.innerText || '').trim() === 'משעה')) return false;
-                                // really on screen (not a hidden/covered leftover frame)
+                                // on screen (hidden leftover frames have a zero-size rect); a modal may cover it
                                 const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-                                if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) return false;
-                                const top = document.elementFromPoint(cx, cy);
-                                return !!top && (top === el || el.contains(top) || top.contains(el)); })"""
+                                return cx >= 0 && cy >= 0 && cx <= innerWidth && cy <= innerHeight; })"""
                     ):
                         return True
                 except Exception:
@@ -481,6 +497,20 @@ class PriorityAutomator:
         return any(d.endswith(month_suffix) or d.split("/", 1)[1].lstrip("0") == month_suffix.lstrip("0")
                    for d in self._visible_date_rows(priority_page) if "/" in d)
 
+    def _ensure_ready(self, priority_page: Any, first_date: str) -> None:
+        """Re-open the form / re-select the month if something (e.g. a popup) closed or reset the screen."""
+        self._recover_grid_state(priority_page)
+        if self.wedged:
+            return
+        self._ensure_attendance_form_open(priority_page)
+        parts = first_date.split("/")
+        month_suffix = "/".join(parts[1:])  # MM/YY
+        if not any(d.endswith(month_suffix) for d in self._visible_date_rows(priority_page)):
+            label = self._saved_search_for_month(first_date)
+            if label:
+                self._select_saved_search(priority_page, label)
+            self.trace.append("ensure_ready: form/month was restored")
+
     def _inspect_row_status(
         self,
         priority_page: Any,
@@ -606,9 +636,16 @@ class PriorityAutomator:
         else:
             self._scroll_grid_dom(priority_page, to_top=True)
             priority_page.wait_for_timeout(200)
+        # Keys may not reach the top (e.g. after a long run left the grid at the bottom): wheel up until it stops.
+        for _ in range(15):
+            before = self._visible_date_rows(priority_page)
+            self._wheel_parent_grid(priority_page, up=True)
+            if self._visible_date_rows(priority_page) == before:
+                break
 
-    def _wheel_parent_grid(self, priority_page: Any) -> None:
+    def _wheel_parent_grid(self, priority_page: Any, up: bool = False) -> None:
         """Scroll the parent grid with a real mouse wheel over its rows (what a user does)."""
+        sign = -1 if up else 1
         for scope in self._iter_scopes(priority_page):
             try:
                 pos = scope.evaluate(
@@ -625,7 +662,7 @@ class PriorityAutomator:
                     before = self._visible_date_rows(priority_page)
                     priority_page.mouse.move(pos["x"], pos["y"])
                     for delta in (320, 640, 1100):  # grow until the grid really moves
-                        priority_page.mouse.wheel(0, delta)
+                        priority_page.mouse.wheel(0, sign * delta)
                         priority_page.wait_for_timeout(700)
                         if self._visible_date_rows(priority_page) != before:
                             break
@@ -1164,6 +1201,9 @@ class PriorityAutomator:
                     return {"mode": "error", "cdp_endpoint": cdp_endpoint, "error": self.WEDGED_MESSAGE}
 
                 row_cache = self._scan_all_month_rows(priority_page, reportable)
+                if any(v["status"] == "not_visible" for v in row_cache.values()):
+                    self.trace.append("rescan: some days were not seen, scanning again from the top")
+                    row_cache = self._scan_all_month_rows(priority_page, reportable)
 
                 already_updated = 0
                 needs_update = 0
@@ -1558,98 +1598,102 @@ class PriorityAutomator:
         except Exception:
             return False
 
+    # JS shared by the header-aligned cell helpers: finds the subform column header and the cell under it.
+    _JS_HEADER_RECT = r"""
+        const norm = t => (t || '').replace(/\s+/g, ' ').trim();
+        const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? r : null; };
+        const findHeader = (lbl, nearTop) => {
+            let best = null, area = 1e12;
+            for (const el of document.querySelectorAll('th, [role="columnheader"], [class*="header"], [class*="col"], div, span, td, label')) {
+                const t = norm(el.innerText);
+                if (!(t === lbl || (lbl === 'פרויקט' && t === 'פרוייקט'))) continue;
+                const r = vis(el);
+                if (!r) continue;
+                if (nearTop !== null && Math.abs(r.top - nearTop) > 35) continue;
+                if (r.width * r.height < area) { area = r.width * r.height; best = r; }
+            }
+            return best;
+        };
+    """
+
+    def _tag_cell_under_header(self, scope: Any, label: str) -> bool:
+        """Tag the first subform row's <input> whose horizontal span CONTAINS the centre of column header `label`.
+
+        Containment (not 'nearest centre') is what keeps adjacent columns (הזמנה / שורה / פעילות) apart."""
+        try:
+            return bool(
+                scope.evaluate(
+                    "(label) => {" + self._JS_HEADER_RECT + r"""
+                        document.querySelectorAll('[data-pri-cell]').forEach(e => e.removeAttribute('data-pri-cell'));
+                        const anchor = findHeader('משעה', null);
+                        if (!anchor) return false;
+                        const h = label === 'משעה' ? anchor : findHeader(label, anchor.top);
+                        if (!h) return false;
+                        const hc = (h.left + h.right) / 2;
+                        const rows = Array.from(document.querySelectorAll('input'))
+                            .filter(i => i.id !== 'esquery')
+                            .map(i => ({ i, r: vis(i) }))
+                            .filter(x => x.r && x.r.top >= anchor.bottom - 2 && x.r.top <= anchor.bottom + 180);
+                        if (!rows.length) return false;
+                        const top = Math.min(...rows.map(x => x.r.top));
+                        const hit = rows.find(x => Math.abs(x.r.top - top) < 14 && x.r.left <= hc && hc <= x.r.right);
+                        if (!hit) return false;
+                        hit.i.setAttribute('data-pri-cell', label);
+                        return true;
+                    }""",
+                    label,
+                )
+            )
+        except Exception:
+            return False
+
+    def _active_under_header(self, label: str, priority_page: Any) -> Any | None:
+        """Scope if the FOCUSED <input> sits exactly under column header `label` of the subform, else None."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                ok = scope.evaluate(
+                    "(label) => {" + self._JS_HEADER_RECT + r"""
+                        const a = document.activeElement;
+                        if (!a || a.tagName !== 'INPUT' || a.id === 'esquery') return false;
+                        const ar = a.getBoundingClientRect();
+                        if (!(ar.width > 0 && ar.height > 0)) return false;
+                        const anchor = findHeader('משעה', null);
+                        if (!anchor || ar.top < anchor.bottom - 2) return false;
+                        const h = label === 'משעה' ? anchor : findHeader(label, anchor.top);
+                        if (!h) return false;
+                        const hc = (h.left + h.right) / 2;
+                        return ar.left <= hc && hc <= ar.right;
+                    }""",
+                    label,
+                )
+                if ok:
+                    return scope
+            except Exception:
+                continue
+        return None
+
     def _activate_subform_cell(self, priority_page: Any, label: str) -> Any | None:
-        """Click the first subform row's cell under `label` until it becomes the active input (Priority needs
-        up to two clicks: the first one may only select/scroll). Returns the scope, or None."""
+        """Click the first subform row's cell under header `label` until THAT cell is the focused input (Priority
+        needs up to two clicks: the first one may only select/scroll). Returns the scope, or None."""
         for scope in self._iter_scopes(priority_page):
             for attempt in range(3):
-                if not self._tag_subform_input_under_header(scope, label):
+                if not self._tag_cell_under_header(scope, label):
                     if attempt == 0:
                         break  # this frame has no such column
-                    self.trace.append(f"activate {label}: lost the tag on attempt {attempt}")
+                    self.trace.append(f"activate {label}: lost the cell on attempt {attempt}")
                     continue
                 try:
-                    scope.locator(f'[data-pri-subcol="{label}"]').first.click(timeout=1500)
+                    scope.locator(f'[data-pri-cell="{label}"]').first.click(timeout=1500)
                 except Exception as exc:
                     self.trace.append(f"activate {label}: click error {str(exc)[:90]}")
                     priority_page.wait_for_timeout(500)
                     continue
                 priority_page.wait_for_timeout(550)
-                if self._active_in_subform(scope):
-                    return scope
-                self.trace.append(f"activate {label}: attempt {attempt} clicked but focus is not a subform input")
+                found = self._active_under_header(label, priority_page)
+                if found is not None:
+                    return found
+                self.trace.append(f"activate {label}: attempt {attempt} clicked but focus is not under that header")
         return None
-
-    def _click_toolbar_trash(self, priority_page: Any) -> bool:
-        """Click the toolbar delete icon (acts on the focused subform row). Caller must have focused a subform cell."""
-        for scope in self._iter_scopes(priority_page):
-            try:
-                if not self._active_in_subform(scope):
-                    continue
-                icons = scope.locator('[class*="icon-new_delete"]')
-                for i in range(min(icons.count(), 6)):
-                    if icons.nth(i).is_visible():
-                        icons.nth(i).click(timeout=1500, force=True)
-                        return True
-            except Exception:
-                continue
-        return False
-
-    def _answer_delete_dialog(self, priority_page: Any, confirm: bool) -> str | None:
-        """Handle Priority's 'למחוק את הפריט?' confirmation. Returns its text, or None if no such dialog."""
-        for _ in range(8):
-            for scope in self._iter_scopes(priority_page):
-                try:
-                    dlg = scope.locator('dialog[open], [role="dialog"]').first
-                    if dlg.count() > 0 and dlg.is_visible(timeout=250):
-                        text = " ".join(dlg.inner_text(timeout=500).split())
-                        if "למחוק" not in text:
-                            return None  # some other dialog: never confirm it
-                        wanted = "כן" if confirm else "ביטול"
-                        btn = dlg.locator("button").filter(has_text=wanted).first
-                        if btn.count() > 0:
-                            btn.click(timeout=1500)
-                            return text
-                except Exception:
-                    continue
-            priority_page.wait_for_timeout(250)
-        return None
-
-    def _reset_day(self, priority_page: Any, item: dict[str, Any]) -> dict[str, Any]:
-        """DELETE REPORTS for one day: delete the day's report rows in the subform until the day is back to 000:00.
-
-        Only runs when the user chose "Delete reports" AND approved deletion (delete_allowed). It deletes subform
-        rows only, never the parent day record, and only for work days of the report."""
-        base = {"date": item["date"]}
-        if not self.delete_allowed:
-            return {**base, "status": "reset_failed", "note": "Deletion is not approved (delete_allowed is false)"}
-        active_date = self._current_parent_date(priority_page)
-        if not self._same_date(active_date, item["priority_date"]):
-            return {**base, "status": "reset_failed", "note": f"Skipped: cursor is on {active_date!r}, not on {item['priority_date']}"}
-
-        deleted = 0
-        for _ in range(8):
-            state = self._inspect_row_status(priority_page, item["priority_date"])
-            if state["status"] != "already_updated":
-                break  # needs_update == the day is back to 000:00 (not_visible: stop, verified below)
-            if self._activate_subform_cell(priority_page, "עד שעה") is None:
-                break
-            if not self._click_toolbar_trash(priority_page):
-                break
-            if self._answer_delete_dialog(priority_page, confirm=True) is None:
-                break
-            deleted += 1
-            priority_page.wait_for_timeout(1500)
-            self._dismiss_priority_modal_if_any(priority_page)
-
-        final = self._inspect_row_status(priority_page, item["priority_date"])
-        ok = final["status"] == "needs_update"
-        return {
-            **base,
-            "status": "reset_done" if ok else "reset_failed",
-            "deleted_rows": deleted,
-            "note": f"Deleted {deleted} report row(s); day is {'back to 000:00' if ok else 'NOT zero: ' + final.get('row_text', '')}",
-        }
 
     def _fill_by_tab_order(
         self, priority_page: Any, entry_t: str, exit_t: str, customer: str, task: str, activity: str
@@ -1659,58 +1703,70 @@ class PriorityAutomator:
         עד שעה -> Tab -> לקוח -> Tab -> פרויקט -> Tab x3 (הזמנה, שורה, then פעילות) -> פעילות -> click משעה -> ArrowDown.
         The end time goes first (a start time without an end triggers Priority's rule 5412 popup).
         Returns a status note, or None if the first cell could not be activated (nothing was typed yet)."""
-        scope = self._activate_subform_cell(priority_page, "עד שעה")
-        if scope is None:
-            return None
-
-        def type_here(val: str) -> bool:
-            if not self._active_in_subform(scope):
-                return False
-            self._type_into_active(priority_page, scope, val)
-            return True
+        if self._activate_subform_cell(priority_page, "עד שעה") is None:
+            return None  # nothing typed yet
 
         def abort(reason: str, typed: list[str]) -> str:
-            priority_page.keyboard.press("Escape")  # revert the unsaved cell edit (row is never saved here)
-            priority_page.wait_for_timeout(250)
             self._dismiss_priority_modal_if_any(priority_page)
+            for _ in range(2):
+                still_editing = any(self._active_in_subform(sc) for sc in self._iter_scopes(priority_page))
+                if not still_editing:
+                    break  # nothing left to revert; Escape here would close the whole form
+                priority_page.keyboard.press("Escape")
+                priority_page.wait_for_timeout(300)
+                if self._dismiss_priority_modal_if_any(priority_page):
+                    continue
             return f"Incomplete subform fill (reverted, nothing saved): {reason}; typed so far: {', '.join(typed) or '-'}"
 
-        typed: list[str] = []
-        steps: list[tuple[str, str, int]] = [
-            ("עד שעה", exit_t, 1),   # (label, value, Tabs after typing)
-            ("לקוח", customer, 1),
-            ("פרויקט", task, 3),
-            ("פעילות", activity, 0),
-        ]
-        for label, val, tabs in steps:
-            if not type_here(val):
-                return abort(f"focus is not a subform input before {label}", typed)
+        def type_under(label: str, val: str, typed: list[str]) -> str | None:
+            """Type `val` ONLY if the focused input is the cell under `label` (click that cell if it is not).
+            Returns an abort note, or None on success. Never types into a neighbouring column."""
+            scope = self._active_under_header(label, priority_page)
+            if scope is None:
+                scope = self._activate_subform_cell(priority_page, label)
+            if scope is None:
+                return abort(f"could not reach the {label} cell (nothing typed there)", typed)
+            self._type_into_active(priority_page, scope, val)
             typed.append(f"{label}={val}")
-            for _ in range(tabs):
+            return None
+
+        typed: list[str] = []
+        # (label, value, press Tab after typing to commit / accept the lookup)
+        for label, val, tab in (("עד שעה", exit_t, True), ("לקוח", customer, True), ("פרויקט", task, True), ("פעילות", activity, False)):
+            note = type_under(label, val, typed)
+            if note:
+                return note
+            if tab:
                 priority_page.keyboard.press("Tab")
                 priority_page.wait_for_timeout(300)
-            if self._dismiss_priority_modal_if_any(priority_page):
-                return abort(f"Priority popup after {label}", typed)
+            popup_msg = self._dismiss_priority_modal_if_any(priority_page)
+            if popup_msg:
+                return abort(f"Priority popup after {label}: {popup_msg[:140]}", typed)
 
         # Back to the start time (same row: no validation yet).
         priority_page.wait_for_timeout(400)  # let the activity lookup list close
-        start_scope = self._activate_subform_cell(priority_page, "משעה")
-        if start_scope is None:
-            return abort("could not activate the משעה cell", typed)
-        scope = start_scope
-        if not type_here(entry_t):
-            return abort("focus is not a subform input before משעה", typed)
-        typed.append(f"משעה={entry_t}")
+        note = type_under("משעה", entry_t, typed)
+        if note:
+            return note
         priority_page.keyboard.press("Tab")
         priority_page.wait_for_timeout(300)
-        if self._dismiss_priority_modal_if_any(priority_page):
-            return abort("Priority popup after משעה", typed)
+        popup_msg = self._dismiss_priority_modal_if_any(priority_page)
+        if popup_msg:
+            return abort(f"Priority popup after משעה: {popup_msg[:140]}", typed)
 
         priority_page.keyboard.press("ArrowDown")  # saves the row
         priority_page.wait_for_timeout(1200)
         popup = self._dismiss_priority_modal_if_any(priority_page)
-        note = "Filled (tab order): " + ", ".join(typed)
-        return f"{note} | Priority popup: {popup}" if popup else note
+        if popup:
+            # Priority rejected the row (e.g. business rule 5407: activity is mandatory). Never leave the broken
+            # draft behind: it would re-trigger the error on every following action. Revert it.
+            for _ in range(2):
+                priority_page.keyboard.press("Escape")
+                priority_page.wait_for_timeout(300)
+                if not self._dismiss_priority_modal_if_any(priority_page):
+                    break
+            return f"Priority rejected the row, draft reverted: {popup} | typed: {', '.join(typed)}"
+        return "Filled (tab order): " + ", ".join(typed)
 
     def _fill_subform_row(self, priority_page: Any, item: dict[str, Any]) -> str:
         """Fill Priority's subform ('דווח שעות לפרוייקט') by matching editable inputs under each column header."""
@@ -1834,7 +1890,7 @@ class PriorityAutomator:
         cdp_endpoint = discover_cdp_url(self.config.cdp_url)
 
         def _execute(browser: Any) -> dict[str, Any]:
-            results: list[dict[str, Any]] = []
+            results: list[dict[str, Any]] = _ProgressList(self.config.progress_file)
             agent_page = self._find_agent_page(browser)
             priority_page = self._find_priority_page(browser)
 
@@ -1856,6 +1912,9 @@ class PriorityAutomator:
                 if self.wedged:
                     return {"mode": "error", "cdp_endpoint": cdp_endpoint, "error": self.WEDGED_MESSAGE}
                 row_cache = self._scan_all_month_rows(priority_page, reportable)
+                if any(v["status"] == "not_visible" for v in row_cache.values()):
+                    self.trace.append("rescan: some days were not seen, scanning again from the top")
+                    row_cache = self._scan_all_month_rows(priority_page, reportable)
                 for item in plan:
                     if item["action"] == "skip":
                         results.append({"date": item["date"], "status": "skipped", "reason": item["reason"]})
@@ -1892,6 +1951,10 @@ class PriorityAutomator:
                         )
                         continue
 
+                    self._ensure_ready(priority_page, reportable[0]["priority_date"])
+                    if self.wedged:
+                        results.append({"date": item["date"], "status": "stopped", "error": self.WEDGED_MESSAGE})
+                        break
                     # Locate the date row across Priority frames (checks live JS .value)
                     date_locator = self._locate_date_element(priority_page, item["priority_date"])
                     if date_locator is None:
