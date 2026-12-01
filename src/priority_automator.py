@@ -23,7 +23,10 @@ def discover_cdp_url(default_url: str = "http://localhost:9222") -> str:
         if port_file.exists():
             lines = port_file.read_text(encoding="utf-8", errors="ignore").splitlines()
             if lines and lines[0].strip().isdigit():
-                return f"http://127.0.0.1:{lines[0].strip()}"
+                port = lines[0].strip()
+                if len(lines) >= 2 and lines[1].strip().startswith("/devtools/"):
+                    return f"ws://127.0.0.1:{port}{lines[1].strip()}"
+                return f"http://127.0.0.1:{port}"
     return default_url
 
 
@@ -116,7 +119,7 @@ class PriorityAutomator:
 
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.connect_over_cdp(cdp_endpoint, timeout=10000)
+                browser = pw.chromium.connect_over_cdp(cdp_endpoint, timeout=15000)
                 priority_page = None
                 for context in browser.contexts:
                     for page in context.pages:
