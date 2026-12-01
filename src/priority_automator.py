@@ -386,10 +386,74 @@ class PriorityAutomator:
             except Exception:
                 continue
 
+    def _focus_parent_grid(self, priority_page: Any) -> bool:
+        """Click the first visible date input (DD/MM/YY) in Priority's parent grid so keyboard navigation works."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                clicked = scope.evaluate(
+                    """() => {
+                        document.querySelectorAll('[data-pri-parent-date]').forEach(e => e.removeAttribute('data-pri-parent-date'));
+                        const dateRe = /^\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}$/;
+                        for (const inp of document.querySelectorAll('input.priFieldStyle, input.priCurrentFieldStyle')) {
+                            const r = inp.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0 && dateRe.test((inp.value || '').trim())) {
+                                inp.setAttribute('data-pri-parent-date', '1');
+                                return true;
+                            }
+                        }
+                        return false;
+                    }"""
+                )
+                if clicked:
+                    scope.locator('[data-pri-parent-date="1"]').first.click(timeout=1500)
+                    priority_page.wait_for_timeout(150)
+                    return True
+            except Exception:
+                continue
+        return False
+
     def _scroll_grid_to_top(self, priority_page: Any) -> None:
-        """Scroll Priority's grid to the top of the month in the background."""
-        self._scroll_grid_dom(priority_page, to_top=True)
-        priority_page.wait_for_timeout(250)
+        """Rewind Priority's virtualized parent grid to the first day of the month."""
+        if self._focus_parent_grid(priority_page):
+            for _ in range(4):
+                priority_page.keyboard.press("PageUp")
+                priority_page.wait_for_timeout(200)
+        else:
+            self._scroll_grid_dom(priority_page, to_top=True)
+            priority_page.wait_for_timeout(200)
+
+    def _page_down_parent_grid(self, priority_page: Any) -> None:
+        """Advance Priority's virtualized parent grid by one page of rows."""
+        if self._focus_parent_grid(priority_page):
+            # Click the last visible date input first, then press PageDown so Priority fetches the next rows
+            for scope in self._iter_scopes(priority_page):
+                try:
+                    found_last = scope.evaluate(
+                        """() => {
+                            document.querySelectorAll('[data-pri-last-date]').forEach(e => e.removeAttribute('data-pri-last-date'));
+                            const dateRe = /^\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}$/;
+                            const matches = Array.from(document.querySelectorAll('input.priFieldStyle, input.priCurrentFieldStyle'))
+                                .filter(inp => {
+                                    const r = inp.getBoundingClientRect();
+                                    return r.width > 0 && r.height > 0 && dateRe.test((inp.value || '').trim());
+                                });
+                            if (matches.length > 0) {
+                                matches[matches.length - 1].setAttribute('data-pri-last-date', '1');
+                                return true;
+                            }
+                            return false;
+                        }"""
+                    )
+                    if found_last:
+                        scope.locator('[data-pri-last-date="1"]').first.click(timeout=1000)
+                        break
+                except Exception:
+                    continue
+            priority_page.keyboard.press("PageDown")
+            priority_page.wait_for_timeout(450)
+        else:
+            self._scroll_grid_dom(priority_page, to_top=False)
+            priority_page.wait_for_timeout(300)
 
     def _classify_row_text(self, row_text: str) -> dict[str, Any]:
         normalized = " ".join(row_text.split())
@@ -452,8 +516,7 @@ class PriorityAutomator:
                 break
             prev_found_count = found_count
             if step < 7:
-                self._scroll_grid_dom(priority_page, to_top=False)
-                priority_page.wait_for_timeout(250)
+                self._page_down_parent_grid(priority_page)
         return row_cache
 
     def inspect_dom(self) -> dict[str, Any]:
@@ -640,130 +703,110 @@ class PriorityAutomator:
                         return scope.locator('[data-agent-target="1"]').first
                 except Exception:
                     continue
-            self._scroll_grid_dom(priority_page, to_top=False)
-            priority_page.wait_for_timeout(250)
+            self._page_down_parent_grid(priority_page)
         return None
 
     def _ensure_subform_open(self, priority_page: Any, date_locator: Any) -> None:
-        """Ensure the Priority subform ('דווח שעות לפרוייקט' with משעה/עד שעה) is expanded/focused."""
+        """Ensure the Priority subform ('דווח שעות לפרוייקט' with משעה/עד שעה) is expanded."""
         if self._any_scope_contains(priority_page, "משעה"):
             return
 
-        # 1. Try clicking a subform tab/button named 'דווח שעות לפרוייקט'
         for scope in self._iter_scopes(priority_page):
             try:
-                tabs = scope.locator('[role="tab"], button, a, .tab, span').filter(has_text="דווח שעות לפרוייקט")
-                cnt = tabs.count()
-                for idx in range(cnt):
-                    el = tabs.nth(idx)
-                    if el.is_visible(timeout=300):
-                        el.click(timeout=1000)
-                        priority_page.wait_for_timeout(500)
-                        if self._any_scope_contains(priority_page, "משעה"):
-                            return
+                subform_btn = scope.locator('div.SubForm, [role="button"], [role="tab"]').filter(has_text="דווח שעות לפרוייקט").first
+                if subform_btn.count() > 0 and subform_btn.is_visible(timeout=300):
+                    subform_btn.click(timeout=1000)
+                    priority_page.wait_for_timeout(500)
+                    if self._any_scope_contains(priority_page, "משעה"):
+                        return
             except Exception:
                 continue
 
-        # 2. Try F6 (Priority shortcut to enter subform) or double-click on the selected date row
         try:
             priority_page.keyboard.press("F6")
             priority_page.wait_for_timeout(500)
-            if self._any_scope_contains(priority_page, "משעה"):
-                return
         except Exception:
             pass
 
+    def _tag_subform_input_under_header(self, scope: Any, header_label: str) -> bool:
+        """Tag the first subform row's <input.priFieldStyle> directly below the given column header."""
         try:
-            date_locator.dblclick(timeout=1500)
-            priority_page.wait_for_timeout(600)
-        except Exception:
-            pass
+            return bool(
+                scope.evaluate(
+                    """(label) => {
+                        document.querySelectorAll('[data-pri-subcol]').forEach(e => e.removeAttribute('data-pri-subcol'));
+                        const vis = (el) => {
+                            const r = el.getBoundingClientRect();
+                            return r.width > 0 && r.height > 0 ? r : null;
+                        };
+                        // Clear accidental text in global search box #esquery if present
+                        const esq = document.getElementById('esquery');
+                        if (esq && esq.value === '10600642') esq.value = '';
 
-    def _get_active_aria_label(self, priority_page: Any) -> str:
-        """Return aria-label / placeholder / name of the currently focused element across Priority frames."""
-        for scope in self._iter_scopes(priority_page):
-            try:
-                lbl = scope.evaluate(
-                    """() => {
-                        const el = document.activeElement;
-                        if (!el || el === document.body || el.tagName === 'IFRAME') return '';
-                        return (
-                            el.getAttribute('aria-label') ||
-                            el.getAttribute('placeholder') ||
-                            el.getAttribute('title') ||
-                            el.getAttribute('name') ||
-                            ''
-                        ).trim();
-                    }"""
+                        // Find the 'משעה' header to anchor the subform header band Y position
+                        const allEls = Array.from(document.querySelectorAll('th, div, span, td, label'));
+                        let anchorRect = null;
+                        for (const el of allEls) {
+                            if (el.children.length === 0 && (el.innerText || '').trim() === 'משעה') {
+                                const r = vis(el);
+                                if (r) { anchorRect = r; break; }
+                            }
+                        }
+                        if (!anchorRect) return false;
+
+                        // Find the specific target header on the same horizontal band as 'משעה'
+                        let headerRect = null;
+                        for (const el of allEls) {
+                            const txt = (el.innerText || '').trim();
+                            if (el.children.length === 0 && (txt === label || (label === 'פרויקט' && txt === 'פרוייקט'))) {
+                                const r = vis(el);
+                                if (r && Math.abs(r.top - anchorRect.top) < 28) {
+                                    headerRect = r;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!headerRect) return false;
+
+                        // Find all editable Priority inputs in the subform rows below anchorRect.bottom
+                        const candidates = Array.from(
+                            document.querySelectorAll('input.priFieldStyle, input.priCurrentFieldStyle')
+                        )
+                            .filter(inp => inp.id !== 'esquery' && !inp.className.includes('priReadonlyFieldStyle'))
+                            .map(inp => ({ inp, r: vis(inp) }))
+                            .filter(x => x.r && x.r.top >= anchorRect.bottom - 4 && x.r.top <= anchorRect.bottom + 120);
+
+                        if (!candidates.length) return false;
+
+                        // Pick the first subform row (smallest top Y)
+                        const minTop = Math.min(...candidates.map(x => x.r.top));
+                        const firstRow = candidates.filter(x => Math.abs(x.r.top - minTop) < 14);
+
+                        const hCenter = (headerRect.left + headerRect.right) / 2;
+                        let best = null;
+                        let bestDist = 9999;
+                        for (const item of firstRow) {
+                            const cCenter = (item.r.left + item.r.right) / 2;
+                            const dist = Math.abs(cCenter - hCenter);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                best = item.inp;
+                            }
+                        }
+                        if (best && bestDist < 85) {
+                            best.setAttribute('data-pri-subcol', label);
+                            return true;
+                        }
+                        return false;
+                    }""",
+                    header_label,
                 )
-                if lbl:
-                    return lbl
-            except Exception:
-                continue
-        return ""
-
-    def _type_into_active_cell(self, priority_page: Any, value: str) -> None:
-        """Select all in the active Priority grid cell editor and type the new value."""
-        priority_page.keyboard.press("Control+A")
-        priority_page.keyboard.press("Backspace")
-        priority_page.keyboard.type(value, delay=25)
-
-    def _focus_subform_start(self, priority_page: Any) -> str:
-        """Focus the subform ('דווח שעות לפרוייקט') and rewind with Shift+Tab to 'משעה'."""
-        # 1. Try clicking any visible subform input (e.g. לקוח, משעה, עד שעה, פרויקט, פרוייקט, פעילות)
-        subform_keywords = ("משעה", "עד שעה", "לקוח", "פרויקט", "פרוייקט", "פעילות")
-        focused = False
-        for scope in self._iter_scopes(priority_page):
-            for kw in subform_keywords:
-                try:
-                    inp = scope.locator(f'input[aria-label*="{kw}"]').last
-                    if inp.count() > 0 and inp.is_visible(timeout=250):
-                        inp.click(timeout=1000)
-                        focused = True
-                        break
-                except Exception:
-                    continue
-            if focused:
-                break
-
-        # 2. If no subform input was visible yet, try clicking the 'משעה' text/cell or pressing F6 (Priority subform shortcut)
-        if not focused:
-            for scope in self._iter_scopes(priority_page):
-                try:
-                    header_or_cell = scope.get_by_text("משעה", exact=True).last
-                    if header_or_cell.count() > 0 and header_or_cell.is_visible(timeout=300):
-                        box = header_or_cell.bounding_box()
-                        if box:
-                            # Click ~32px below the 'משעה' column header (first subform row cell!)
-                            priority_page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 28)
-                            priority_page.wait_for_timeout(350)
-                            focused = True
-                            break
-                except Exception:
-                    continue
-
-        if not focused:
-            try:
-                priority_page.keyboard.press("F6")
-                priority_page.wait_for_timeout(400)
-            except Exception:
-                pass
-
-        # 3. Rewind with Shift+Tab (up to 8 steps) until active cell is 'משעה'
-        lbl = self._get_active_aria_label(priority_page)
-        for _ in range(8):
-            if "משעה" in lbl and "עד" not in lbl:
-                return lbl
-            priority_page.keyboard.press("Shift+Tab")
-            priority_page.wait_for_timeout(150)
-            new_lbl = self._get_active_aria_label(priority_page)
-            if not new_lbl or new_lbl == lbl:
-                break
-            lbl = new_lbl
-        return lbl
+            )
+        except Exception:
+            return False
 
     def _fill_subform_row(self, priority_page: Any, item: dict[str, Any]) -> str:
-        """Fill Priority's single-active-editor subform row via Tab navigation (per SKILL.md)."""
+        """Fill Priority's subform ('דווח שעות לפרוייקט') by matching priFieldStyle inputs under each column header."""
         mapping = self.config.status_mapping.get(item["status"], {"mode": "work"})
         customer = mapping.get("project", self.config.default_project)
         task = mapping.get("task", self.config.default_task)
@@ -771,57 +814,47 @@ class PriorityAutomator:
         entry_t = item.get("entry_time") or "08:00"
         exit_t = item.get("exit_time") or "17:00"
 
-        start_lbl = self._focus_subform_start(priority_page)
-        if not start_lbl:
-            # Chromium may block document.activeElement focus in a background tab; briefly activate to type
-            try:
-                priority_page.bring_to_front()
-                priority_page.wait_for_timeout(200)
-                start_lbl = self._focus_subform_start(priority_page)
-            except Exception:
-                pass
-        visited: list[str] = []
+        targets = [
+            ("משעה", entry_t),
+            ("עד שעה", exit_t),
+            ("לקוח", customer),
+            ("פרויקט", task),
+            ("פעילות", activity),
+        ]
         filled_map: dict[str, str] = {}
 
-        # Walk across up to 10 subform columns via Tab, matching each active column's aria-label
-        for _step in range(10):
-            lbl = self._get_active_aria_label(priority_page)
-            if lbl:
-                visited.append(lbl)
+        # Priority Web requires keyboard/focus events on the active tab when editing priFieldStyle inputs
+        try:
+            priority_page.bring_to_front()
+            priority_page.wait_for_timeout(150)
+        except Exception:
+            pass
 
-            if "משעה" in lbl and "עד" not in lbl and "משעה" not in filled_map:
-                self._type_into_active_cell(priority_page, entry_t)
-                filled_map["משעה"] = entry_t
-            elif "עד שעה" in lbl and "עד שעה" not in filled_map:
-                self._type_into_active_cell(priority_page, exit_t)
-                filled_map["עד שעה"] = exit_t
-            elif "לקוח" in lbl and "לקוח" not in filled_map:
-                self._type_into_active_cell(priority_page, customer)
-                filled_map["לקוח"] = customer
-            elif ("פרויקט" in lbl or "פרוייקט" in lbl) and "פרויקט" not in filled_map:
-                self._type_into_active_cell(priority_page, task)
-                filled_map["פרויקט"] = task
-            elif "פעילות" in lbl and "פעילות" not in filled_map:
-                self._type_into_active_cell(priority_page, activity)
-                filled_map["פעילות"] = activity
-                # Save row in Priority subform with ArrowDown!
-                priority_page.wait_for_timeout(200)
-                priority_page.keyboard.press("ArrowDown")
-                priority_page.wait_for_timeout(800)
-                break
-
-            priority_page.keyboard.press("Tab")
-            priority_page.wait_for_timeout(220)
+        for label, val in targets:
+            for scope in self._iter_scopes(priority_page):
+                if self._tag_subform_input_under_header(scope, label):
+                    try:
+                        loc = scope.locator(f'[data-pri-subcol="{label}"]').first
+                        loc.click(timeout=1500)
+                        priority_page.wait_for_timeout(120)
+                        priority_page.keyboard.press("Control+A")
+                        priority_page.keyboard.press("Backspace")
+                        priority_page.keyboard.type(val, delay=25)
+                        priority_page.keyboard.press("Tab")
+                        priority_page.wait_for_timeout(260)
+                        filled_map[label] = val
+                        break
+                    except Exception:
+                        continue
 
         if filled_map:
-            # Ensure ArrowDown was sent to commit if loop ended without hitting פעילות break
-            if "פעילות" not in filled_map:
-                priority_page.keyboard.press("ArrowDown")
-                priority_page.wait_for_timeout(600)
+            # Commit subform row in Priority with ArrowDown (per SKILL.md)
+            priority_page.keyboard.press("ArrowDown")
+            priority_page.wait_for_timeout(900)
             filled_str = ", ".join(f"{k}={v}" for k, v in filled_map.items())
-            return f"Filled: {filled_str} (visited: {' -> '.join(visited)})"
+            return f"Filled: {filled_str}"
 
-        return f"Selected row (start={start_lbl!r}, visited={visited})"
+        return "Selected row (could not match subform inputs under משעה header)"
 
     def run(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Execute (or dry-run) the attendance update in Priority."""
