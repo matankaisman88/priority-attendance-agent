@@ -751,16 +751,27 @@ class PriorityAutomator:
         except Exception:
             pass
 
-    def _dismiss_priority_modal_if_any(self, priority_page: Any) -> None:
-        """Dismiss an open Priority modal message dialog (e.g. 'אישור' on warning/error popup) if present."""
+    def _dismiss_priority_modal_if_any(self, priority_page: Any) -> str:
+        """Read and dismiss an open Priority modal message dialog (e.g. Rule 5412) if present."""
         for scope in self._iter_scopes(priority_page):
             try:
-                ok_btn = scope.locator('button[class*="Mess"], [role="dialog"] button').filter(has_text="אישור").first
-                if ok_btn.count() > 0 and ok_btn.is_visible(timeout=250):
-                    ok_btn.click(timeout=1000)
-                    priority_page.wait_for_timeout(300)
+                dlg = scope.locator('dialog[open], [role="dialog"]').first
+                if dlg.count() > 0 and dlg.is_visible(timeout=250):
+                    msg = ""
+                    try:
+                        msg = " ".join(dlg.inner_text(timeout=400).split())
+                    except Exception:
+                        pass
+                    ok_btn = dlg.locator('button').filter(has_text="אישור").first
+                    if ok_btn.count() == 0:
+                        ok_btn = dlg.locator('button').first
+                    if ok_btn.count() > 0 and ok_btn.is_visible(timeout=250):
+                        ok_btn.click(timeout=1000)
+                        priority_page.wait_for_timeout(300)
+                    return msg
             except Exception:
                 continue
+        return ""
 
     def _tag_subform_input_under_header(self, scope: Any, header_label: str) -> bool:
         """Tag the first subform row's editable Priority <input> directly below the given column header."""
@@ -877,14 +888,21 @@ class PriorityAutomator:
                         loc.click(timeout=1500)
                         priority_page.wait_for_timeout(200)
                         if ":" in val:
-                            # Priority time mask accepts 4 digits (e.g. 0800) cleanly
-                            priority_page.keyboard.press("Control+A")
-                            priority_page.keyboard.type(val.replace(":", ""), delay=35)
-                            cur_val = (loc.input_value(timeout=400) or "").strip()
-                            if cur_val in {"", "00:00", "0:00", "__:__"}:
-                                loc.fill(val)
+                            # Try HH:MM first, then HHMM if the Priority time mask rejected the colon
+                            for attempt_val in (val, val.replace(":", "")):
+                                priority_page.keyboard.press("Control+A")
+                                priority_page.keyboard.press("Backspace")
+                                priority_page.keyboard.type(attempt_val, delay=35)
+                                priority_page.wait_for_timeout(120)
+                                cur_val = scope.evaluate(
+                                    "() => (document.activeElement && 'value' in document.activeElement) ? String(document.activeElement.value).trim() : ''"
+                                )
+                                if cur_val and cur_val not in {"00:00", "0:00", "__:__"}:
+                                    break
                         else:
-                            loc.fill(val)
+                            priority_page.keyboard.press("Control+A")
+                            priority_page.keyboard.press("Backspace")
+                            priority_page.keyboard.type(val, delay=25)
                         priority_page.keyboard.press("Tab")
                         priority_page.wait_for_timeout(280)
                         filled_map[label] = val
@@ -896,8 +914,10 @@ class PriorityAutomator:
         if "משעה" in filled_map and "עד שעה" in filled_map:
             priority_page.keyboard.press("ArrowDown")
             priority_page.wait_for_timeout(900)
-            self._dismiss_priority_modal_if_any(priority_page)
+            popup_msg = self._dismiss_priority_modal_if_any(priority_page)
             filled_str = ", ".join(f"{k}={v}" for k, v in filled_map.items())
+            if popup_msg:
+                return f"Filled: {filled_str} | Priority popup: {popup_msg}"
             return f"Filled: {filled_str}"
 
         if filled_map:
@@ -994,6 +1014,7 @@ class PriorityAutomator:
                         continue
 
                     try:
+                        self._dismiss_priority_modal_if_any(priority_page)
                         date_locator.click(timeout=5000)
                     except Exception as exc:
                         results.append(
@@ -1008,11 +1029,11 @@ class PriorityAutomator:
                     priority_page.wait_for_timeout(400)
                     self._ensure_subform_open(priority_page, date_locator)
                     fill_note = self._fill_subform_row(priority_page, item)
-                    # Refresh cached row status after saving so the UI Live View reflects the update immediately
+                    # Refresh cached row status after saving: ONLY report 'updated' if Priority actually saved non-zero hours!
                     refreshed = self._inspect_row_status(priority_page, item["priority_date"])
                     if refreshed["status"] != "not_visible":
                         row_cache[item["date"]] = refreshed
-                    is_updated = ("משעה=" in fill_note and "עד שעה=" in fill_note) or refreshed["status"] == "already_updated"
+                    is_updated = refreshed["status"] == "already_updated"
                     results.append(
                         {
                             "date": item["date"],
