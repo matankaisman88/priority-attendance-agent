@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Priority Attendance Agent | סוכן דיווח שעות לפריוריטי</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #273449;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    h1 { margin: 0; font-size: 1.65rem; }
+    .subtitle { color: var(--muted); font-size: 0.95rem; margin-top: 4px; }
+    .lang-btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .rules-banner {
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 20px;
+      font-size: 0.92rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1.25fr;
+      gap: 20px;
+    }
+    @media (max-width: 960px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .card h2 { margin: 0 0 12px; font-size: 1.15rem; }
+    textarea {
+      width: 100%;
+      min-height: 290px;
+      background: #0b1220;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: Consolas, monospace;
+      font-size: 0.86rem;
+      resize: vertical;
+    }
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+      align-items: center;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #082f49;
+      border: none;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.primary:hover { background: var(--accent-hover); }
+    button.secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 9px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi {
+      background: var(--surface-2);
+      border-radius: 8px;
+      padding: 10px 12px;
+      text-align: center;
+    }
+    .kpi .val { font-size: 1.35rem; font-weight: 700; color: var(--accent); }
+    .kpi .lbl { font-size: 0.78rem; color: var(--muted); }
+    .table-wrap {
+      max-height: 360px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    th, td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: start;
+      white-space: nowrap;
+    }
+    th { background: var(--surface-2); position: sticky; top: 0; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .b-report { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .b-skip { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+    .b-warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+    .settings {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .settings label { font-size: 0.82rem; color: var(--muted); display: block; margin-bottom: 4px; }
+    .settings input[type="text"] {
+      width: 100%;
+      background: #0b1220;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+    }
+    .log-box {
+      margin-top: 14px;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: Consolas, monospace;
+      font-size: 0.82rem;
+      max-height: 180px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    .error-msg { color: var(--err); margin-top: 8px; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1 id="title">סוכן דיווח שעות לפריוריטי</h1>
+        <div class="subtitle" id="subtitle">הדבק את דוח הנוכחות החודשי או העלה קובץ — המערכת תאמת ותעדכן את פריוריטי אוטומטית</div>
+      </div>
+      <button class="lang-btn" id="langToggle" onclick="toggleLang()">English</button>
+    </header>
+
+    <div class="rules-banner" id="rulesBanner">
+      <strong>כללי בטיחות מחייבים:</strong>
+      1. <strong>לעולם לא מוחק רשומה</strong> (עדכון בלבד). &nbsp;|&nbsp;
+      2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2 id="inputHeading">1. קלט דוח נוכחות</h2>
+        <textarea id="reportInput" placeholder="הדבק כאן את טבלת הנוכחות..."></textarea>
+        <div class="toolbar">
+          <button class="secondary" onclick="loadSample()" id="sampleBtn">טען דוגמה</button>
+          <label class="secondary" style="cursor:pointer;">
+            <span id="uploadLbl">העלה קובץ (CSV/TXT)</span>
+            <input type="file" id="fileInput" accept=".csv,.tsv,.txt" style="display:none" onchange="handleFile(event)" />
+          </label>
+          <button class="primary" onclick="parseReport()" id="parseBtn">נתח ואמת דוח</button>
+        </div>
+        <div id="parseError" class="error-msg"></div>
+
+        <div class="settings">
+          <div>
+            <label for="cdpUrl">Chrome CDP URL</label>
+            <input type="text" id="cdpUrl" value="http://localhost:9222" />
+          </div>
+          <div>
+            <label for="priorityUrl">Priority URL</label>
+            <input type="text" id="priorityUrl" value="https://priority.aman.co.il" />
+          </div>
+        </div>
+        <div class="toolbar">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="dryRun" checked />
+            <span id="dryRunLbl">הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)</span>
+          </label>
+          <button class="primary" onclick="runAutomation()" id="runBtn">הפעל עדכון בפריוריטי</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 id="previewHeading">2. תצוגה מקדימה וסטטוס ביצוע</h2>
+        <div class="kpis">
+          <div class="kpi"><div class="val" id="kTotal">0</div><div class="lbl" id="lTotal">סה"כ ימים</div></div>
+          <div class="kpi"><div class="val" id="kReport">0</div><div class="lbl" id="lReport">ימים לדיווח</div></div>
+          <div class="kpi"><div class="val" id="kSkip">0</div><div class="lbl" id="lSkip">שישי/שבת (דילוג)</div></div>
+          <div class="kpi"><div class="val" id="kHours">0</div><div class="lbl" id="lHours">סה"כ שעות</div></div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th id="thDate">תאריך</th>
+                <th id="thDay">יום</th>
+                <th id="thIn">כניסה</th>
+                <th id="thOut">יציאה</th>
+                <th id="thStatus">סטטוס</th>
+                <th id="thHours">שעות</th>
+                <th id="thAction">פעולה</th>
+              </tr>
+            </thead>
+            <tbody id="previewBody"></tbody>
+          </table>
+        </div>
+        <div class="log-box" id="logBox">מוכן לניתוח דוח נוכחות...</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let lang = "he";
+    const i18n = {
+      he: {
+        dir: "rtl",
+        toggle: "English",
+        title: "סוכן דיווח שעות לפריוריטי",
+        subtitle: "הדבק את דוח הנוכחות החודשי או העלה קובץ — המערכת תאמת ותעדכן את פריוריטי אוטומטית",
+        rules: "<strong>כללי בטיחות מחייבים:</strong> 1. <strong>לעולם לא מוחק רשומה</strong> (עדכון בלבד). &nbsp;|&nbsp; 2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).",
+        inputHeading: "1. קלט דוח נוכחות",
+        previewHeading: "2. תצוגה מקדימה וסטטוס ביצוע",
+        sampleBtn: "טען דוגמה",
+        uploadLbl: "העלה קובץ (CSV/TXT)",
+        parseBtn: "נתח ואמת דוח",
+        dryRunLbl: "הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)",
+        runBtn: "הפעל עדכון בפריוריטי",
+        lTotal: 'סה"כ ימים', lReport: "ימים לדיווח", lSkip: "שישי/שבת (דילוג)", lHours: 'סה"כ שעות',
+        actReport: "ידווח", actSkip: "דילוג (סופ\"ש)", actWarn: "חסרות שעות"
+      },
+      en: {
+        dir: "ltr",
+        toggle: "עברית",
+        title: "Priority Attendance Agent",
+        subtitle: "Paste your monthly attendance report or upload a file — validate and update Priority automatically",
+        rules: "<strong>Mandatory Safety Rules:</strong> 1. <strong>Never delete records</strong> (update-only). &nbsp;|&nbsp; 2. <strong>Fridays & Saturdays are not work days</strong> (auto-skipped).",
+        inputHeading: "1. Attendance Report Input",
+        previewHeading: "2. Validation Preview & Execution Log",
+        sampleBtn: "Load Sample",
+        uploadLbl: "Upload File (CSV/TXT)",
+        parseBtn: "Parse & Validate",
+        dryRunLbl: "Dry Run only (no changes in Priority)",
+        runBtn: "Run Priority Update",
+        lTotal: "Total Days", lReport: "Days to Report", lSkip: "Weekend Skipped", lHours: "Total Hours",
+        actReport: "Report", actSkip: "Skip (Weekend)", actWarn: "Missing Times"
+      }
+    };
+
+    function toggleLang() {
+      lang = lang === "he" ? "en" : "he";
+      const t = i18n[lang];
+      document.documentElement.lang = lang;
+      document.documentElement.dir = t.dir;
+      document.getElementById("langToggle").textContent = t.toggle;
+      document.getElementById("title").textContent = t.title;
+      document.getElementById("subtitle").textContent = t.subtitle;
+      document.getElementById("rulesBanner").innerHTML = t.rules;
+      document.getElementById("inputHeading").textContent = t.inputHeading;
+      document.getElementById("previewHeading").textContent = t.previewHeading;
+      document.getElementById("sampleBtn").textContent = t.sampleBtn;
+      document.getElementById("uploadLbl").textContent = t.uploadLbl;
+      document.getElementById("parseBtn").textContent = t.parseBtn;
+      document.getElementById("dryRunLbl").textContent = t.dryRunLbl;
+      document.getElementById("runBtn").textContent = t.runBtn;
+      document.getElementById("lTotal").textContent = t.lTotal;
+      document.getElementById("lReport").textContent = t.lReport;
+      document.getElementById("lSkip").textContent = t.lSkip;
+      document.getElementById("lHours").textContent = t.lHours;
+      if (document.getElementById("reportInput").value.trim()) parseReport();
+    }
+
+    function loadSample() {
+      document.getElementById("reportInput").value = [
+        "תאריך\tיום\tכניסה\tיציאה\tקוד / סטטוס\tשעות עבודה",
+        "01/11/2026\tא\t08:00\t17:00\tש.מתקן\t9.00",
+        "02/11/2026\tב\t08:25\t16:25\tרגיל\t8.00",
+        "03/11/2026\tג\t08:00\t17:00\tחופש.ח\t—",
+        "04/11/2026\tד\t08:00\t17:00\tעב-חוץ\t9.00",
+        "06/11/2026\tו\t—\t—\tפנוי\t—",
+        "07/11/2026\tשבת\t—\t—\tשבת/חג\t—",
+        "30/11/2026\tב\t08:00\t17:00\tעב-חוץ (לא מחושב)\t9.00*"
+      ].join("\n");
+      parseReport();
+    }
+
+    function handleFile(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        document.getElementById("reportInput").value = e.target.result;
+        parseReport();
+      };
+      reader.readAsText(file, "utf-8");
+    }
+
+    async function parseReport() {
+      const text = document.getElementById("reportInput").value;
+      const errEl = document.getElementById("parseError");
+      errEl.textContent = "";
+      const res = await fetch("/api/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || "Parse error";
+        return;
+      }
+      document.getElementById("kTotal").textContent = data.summary.total_days;
+      document.getElementById("kReport").textContent = data.summary.reportable_days;
+      document.getElementById("kSkip").textContent = data.summary.skipped_weekend_days;
+      document.getElementById("kHours").textContent = data.summary.total_reported_hours;
+
+      const t = i18n[lang];
+      const tbody = document.getElementById("previewBody");
+      tbody.innerHTML = data.records.map(r => {
+        let badge = `<span class="badge b-report">${t.actReport}</span>`;
+        if (r.action === "skip_weekend") badge = `<span class="badge b-skip">${t.actSkip}</span>`;
+        if (r.action === "skip_empty") badge = `<span class="badge b-warn">${t.actWarn}</span>`;
+        return `<tr>
+          <td>${r.date}</td>
+          <td>${r.day_of_week}</td>
+          <td>${r.entry_time || "—"}</td>
+          <td>${r.exit_time || "—"}</td>
+          <td>${r.status}</td>
+          <td>${r.hours || "—"}</td>
+          <td>${badge}</td>
+        </tr>`;
+      }).join("");
+      document.getElementById("logBox").textContent = `Parsed ${data.summary.total_days} days (${data.summary.reportable_days} reportable, ${data.summary.skipped_weekend_days} weekend skipped).`;
+    }
+
+    async function runAutomation() {
+      const text = document.getElementById("reportInput").value;
+      const cdp_url = document.getElementById("cdpUrl").value;
+      const priority_url = document.getElementById("priorityUrl").value;
+      const dry_run = document.getElementById("dryRun").checked;
+      const logBox = document.getElementById("logBox");
+      logBox.textContent = "Running...";
+      const res = await fetch("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, cdp_url, priority_url, dry_run })
+      });
+      const data = await res.json();
+      logBox.textContent = JSON.stringify(data, null, 2);
+    }
+  </script>
+</body>
+</html>
