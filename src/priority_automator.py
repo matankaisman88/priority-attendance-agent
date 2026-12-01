@@ -854,7 +854,7 @@ class PriorityAutomator:
         row_cache: dict[str, dict[str, Any]] = {}
         prev_seen: frozenset[str] = frozenset()
         stagnant = 0
-        for step in range(20):
+        for step in range(40):
             all_rows: list[str] = []
             for scope in self._iter_scopes(priority_page):
                 data = self._extract_scope_grid_data(scope)
@@ -879,10 +879,38 @@ class PriorityAutomator:
             # The grid is virtualized: keep paging until the rendered dates stop changing (end of month).
             seen_dates = frozenset(r.split("|")[0].strip() for r in all_rows if r[:1].isdigit())
             stagnant = stagnant + 1 if seen_dates == prev_seen else 0
-            if stagnant >= 2:
+            if stagnant >= 3:
                 break
             prev_seen = seen_dates
             self._page_down_parent_grid(priority_page)
+
+        # Fallback: for every day still unseen, navigate towards it from wherever the grid is now
+        # (up or down), so the result does not depend on where the grid happened to start.
+        for item in reportable:
+            d = item["date"]
+            if d in row_cache and row_cache[d]["status"] != "not_visible":
+                continue
+            pdate = item["priority_date"]
+            short_no_zero = "/".join(str(int(p)) if idx < 2 else p for idx, p in enumerate(pdate.split("/")))
+            candidates = list(dict.fromkeys([pdate, short_no_zero]))
+            target = self._date_key(pdate)
+            for _step in range(30):
+                all_rows = []
+                for scope in self._iter_scopes(priority_page):
+                    all_rows.extend(self._extract_scope_grid_data(scope)["rows"])
+                matched_row = next((r for r in all_rows if r.split("|")[0].strip() in candidates), None)
+                if matched_row is not None:
+                    row_cache[d] = self._classify_row_text(matched_row, item.get("entry_time"), item.get("exit_time"))
+                    break
+                keys = [k for k in (self._date_key(x) for x in self._visible_date_rows(priority_page)) if k]
+                if not keys or target is None:
+                    break
+                if target > max(keys):
+                    self._page_down_parent_grid(priority_page)
+                elif target < min(keys):
+                    self._wheel_parent_grid(priority_page, up=True)
+                else:
+                    break  # inside the rendered range but absent (e.g. no row for that date)
         return row_cache
 
     PROBE_KEYS = {"Tab", "Shift+Tab", "Enter", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Escape"}
