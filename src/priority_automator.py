@@ -631,8 +631,91 @@ class PriorityAutomator:
         except Exception:
             pass
 
+    def _get_active_aria_label(self, priority_page: Any) -> str:
+        """Return aria-label / placeholder / name of the currently focused element across Priority frames."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                lbl = scope.evaluate(
+                    """() => {
+                        const el = document.activeElement;
+                        if (!el || el === document.body || el.tagName === 'IFRAME') return '';
+                        return (
+                            el.getAttribute('aria-label') ||
+                            el.getAttribute('placeholder') ||
+                            el.getAttribute('title') ||
+                            el.getAttribute('name') ||
+                            ''
+                        ).trim();
+                    }"""
+                )
+                if lbl:
+                    return lbl
+            except Exception:
+                continue
+        return ""
+
+    def _type_into_active_cell(self, priority_page: Any, value: str) -> None:
+        """Select all in the active Priority grid cell editor and type the new value."""
+        priority_page.keyboard.press("Control+A")
+        priority_page.keyboard.press("Backspace")
+        priority_page.keyboard.type(value, delay=25)
+
+    def _focus_subform_start(self, priority_page: Any) -> str:
+        """Focus the subform ('דווח שעות לפרוייקט') and rewind with Shift+Tab to 'משעה'."""
+        # 1. Try clicking any visible subform input (e.g. לקוח, משעה, עד שעה, פרויקט, פרוייקט, פעילות)
+        subform_keywords = ("משעה", "עד שעה", "לקוח", "פרויקט", "פרוייקט", "פעילות")
+        focused = False
+        for scope in self._iter_scopes(priority_page):
+            for kw in subform_keywords:
+                try:
+                    inp = scope.locator(f'input[aria-label*="{kw}"]').last
+                    if inp.count() > 0 and inp.is_visible(timeout=250):
+                        inp.click(timeout=1000)
+                        focused = True
+                        break
+                except Exception:
+                    continue
+            if focused:
+                break
+
+        # 2. If no subform input was visible yet, try clicking the 'משעה' text/cell or pressing F6 (Priority subform shortcut)
+        if not focused:
+            for scope in self._iter_scopes(priority_page):
+                try:
+                    header_or_cell = scope.get_by_text("משעה", exact=True).last
+                    if header_or_cell.count() > 0 and header_or_cell.is_visible(timeout=300):
+                        box = header_or_cell.bounding_box()
+                        if box:
+                            # Click ~32px below the 'משעה' column header (first subform row cell!)
+                            priority_page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] + 28)
+                            priority_page.wait_for_timeout(350)
+                            focused = True
+                            break
+                except Exception:
+                    continue
+
+        if not focused:
+            try:
+                priority_page.keyboard.press("F6")
+                priority_page.wait_for_timeout(400)
+            except Exception:
+                pass
+
+        # 3. Rewind with Shift+Tab (up to 8 steps) until active cell is 'משעה'
+        lbl = self._get_active_aria_label(priority_page)
+        for _ in range(8):
+            if "משעה" in lbl and "עד" not in lbl:
+                return lbl
+            priority_page.keyboard.press("Shift+Tab")
+            priority_page.wait_for_timeout(150)
+            new_lbl = self._get_active_aria_label(priority_page)
+            if not new_lbl or new_lbl == lbl:
+                break
+            lbl = new_lbl
+        return lbl
+
     def _fill_subform_row(self, priority_page: Any, item: dict[str, Any]) -> str:
-        """Fill Priority's subform fields (משעה, עד שעה, לקוח, פרויקט, פעילות) by aria-label or column header."""
+        """Fill Priority's single-active-editor subform row via Tab navigation (per SKILL.md)."""
         mapping = self.config.status_mapping.get(item["status"], {"mode": "work"})
         customer = mapping.get("project", self.config.default_project)
         task = mapping.get("task", self.config.default_task)
@@ -640,109 +723,57 @@ class PriorityAutomator:
         entry_t = item.get("entry_time") or "08:00"
         exit_t = item.get("exit_time") or "17:00"
 
-        targets = [
-            ("משעה", entry_t),
-            ("עד שעה", exit_t),
-            ("לקוח", customer),
-            ("פרויקט", task),
-            ("פעילות", activity),
-        ]
-        filled_map: dict[str, str] = {}
-
-        # Strategy 1: aria-label / placeholder match (do NOT return early if only 1 field matched!)
-        for scope in self._iter_scopes(priority_page):
-            for label, val in targets:
-                if label in filled_map:
-                    continue
-                sel = f'input[aria-label*="{label}"], input[placeholder*="{label}"]'
-                try:
-                    inp = scope.locator(sel).last
-                    if inp.count() > 0 and inp.is_visible(timeout=400):
-                        inp.click(timeout=1000)
-                        inp.fill(val)
-                        inp.press("Tab")
-                        filled_map[label] = val
-                except Exception:
-                    continue
-
-        # Strategy 2: Map column headers (th / [role="columnheader"]) in the subform grid for any remaining fields
-        remaining_labels = [lbl for lbl, _ in targets if lbl not in filled_map]
-        seen_headers: list[str] = []
-        if remaining_labels:
-            for scope in self._iter_scopes(priority_page):
-                try:
-                    tagged = scope.evaluate(
-                        """(labels) => {
-                            document.querySelectorAll('[data-subform-field]').forEach(e => e.removeAttribute('data-subform-field'));
-                            const grids = document.querySelectorAll('table, [role="grid"]');
-                            const foundLabels = [];
-                            for (const grid of grids) {
-                                const headers = Array.from(grid.querySelectorAll('th, [role="columnheader"]'));
-                                const colMap = {};
-                                headers.forEach((th, idx) => {
-                                    const txt = (th.innerText || '').trim();
-                                    for (const lbl of labels) {
-                                        if (txt.includes(lbl) && !(lbl in colMap)) {
-                                            colMap[lbl] = idx;
-                                        }
-                                    }
-                                });
-                                if ('משעה' in colMap || 'עד שעה' in colMap || 'לקוח' in colMap) {
-                                    const rows = Array.from(grid.querySelectorAll('tbody tr, [role="row"]'))
-                                        .filter(r => r.querySelectorAll('td, [role="gridcell"]').length > 2);
-                                    const targetRow = rows[rows.length - 1];
-                                    if (targetRow) {
-                                        const cells = Array.from(targetRow.querySelectorAll('td, [role="gridcell"]'));
-                                        for (const [lbl, idx] of Object.entries(colMap)) {
-                                            const cell = cells[idx];
-                                            if (cell) {
-                                                const target = cell.querySelector('input, textarea') || cell;
-                                                target.setAttribute('data-subform-field', lbl);
-                                                foundLabels.push(lbl);
-                                            }
-                                        }
-                                        if (foundLabels.length) {
-                                            return { found: foundLabels, headers: headers.map(h => (h.innerText || '').trim()).filter(Boolean) };
-                                        }
-                                    }
-                                }
-                            }
-                            const allHeaders = Array.from(document.querySelectorAll('th, [role="columnheader"]'))
-                                .map(h => (h.innerText || '').trim()).filter(Boolean);
-                            return { found: [], headers: allHeaders.slice(0, 30) };
-                        }""",
-                        remaining_labels,
-                    )
-                    if tagged and tagged.get("headers"):
-                        seen_headers.extend(tagged["headers"])
-                    if tagged and tagged.get("found"):
-                        for label, val in targets:
-                            if label in tagged["found"] and label not in filled_map:
-                                loc = scope.locator(f'[data-subform-field="{label}"]').first
-                                loc.click(timeout=1000)
-                                if loc.evaluate("el => el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'"):
-                                    loc.fill(val)
-                                else:
-                                    priority_page.keyboard.type(val)
-                                priority_page.keyboard.press("Tab")
-                                filled_map[label] = val
-                except Exception:
-                    continue
-
-        if filled_map:
+        start_lbl = self._focus_subform_start(priority_page)
+        if not start_lbl:
+            # Chromium may block document.activeElement focus in a background tab; briefly activate to type
             try:
-                priority_page.keyboard.press("ArrowDown")
-                priority_page.wait_for_timeout(400)
+                priority_page.bring_to_front()
+                priority_page.wait_for_timeout(200)
+                start_lbl = self._focus_subform_start(priority_page)
             except Exception:
                 pass
-            filled_str = ", ".join(f"{k}={v}" for k, v in filled_map.items())
-            if len(filled_map) < len(targets) and seen_headers:
-                return f"Filled: {filled_str} (headers: {', '.join(seen_headers[:12])})"
-            return f"Filled: {filled_str}"
+        visited: list[str] = []
+        filled_map: dict[str, str] = {}
 
-        if seen_headers:
-            return f"Selected row (subform headers seen: {', '.join(seen_headers[:15])})"
-        return "Selected row (subform inputs not matched)"
+        # Walk across up to 10 subform columns via Tab, matching each active column's aria-label
+        for _step in range(10):
+            lbl = self._get_active_aria_label(priority_page)
+            if lbl:
+                visited.append(lbl)
+
+            if "משעה" in lbl and "עד" not in lbl and "משעה" not in filled_map:
+                self._type_into_active_cell(priority_page, entry_t)
+                filled_map["משעה"] = entry_t
+            elif "עד שעה" in lbl and "עד שעה" not in filled_map:
+                self._type_into_active_cell(priority_page, exit_t)
+                filled_map["עד שעה"] = exit_t
+            elif "לקוח" in lbl and "לקוח" not in filled_map:
+                self._type_into_active_cell(priority_page, customer)
+                filled_map["לקוח"] = customer
+            elif ("פרויקט" in lbl or "פרוייקט" in lbl) and "פרויקט" not in filled_map:
+                self._type_into_active_cell(priority_page, task)
+                filled_map["פרויקט"] = task
+            elif "פעילות" in lbl and "פעילות" not in filled_map:
+                self._type_into_active_cell(priority_page, activity)
+                filled_map["פעילות"] = activity
+                # Save row in Priority subform with ArrowDown!
+                priority_page.wait_for_timeout(200)
+                priority_page.keyboard.press("ArrowDown")
+                priority_page.wait_for_timeout(800)
+                break
+
+            priority_page.keyboard.press("Tab")
+            priority_page.wait_for_timeout(220)
+
+        if filled_map:
+            # Ensure ArrowDown was sent to commit if loop ended without hitting פעילות break
+            if "פעילות" not in filled_map:
+                priority_page.keyboard.press("ArrowDown")
+                priority_page.wait_for_timeout(600)
+            filled_str = ", ".join(f"{k}={v}" for k, v in filled_map.items())
+            return f"Filled: {filled_str} (visited: {' -> '.join(visited)})"
+
+        return f"Selected row (start={start_lbl!r}, visited={visited})"
 
     def run(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Execute (or dry-run) the attendance update in Priority."""
@@ -843,10 +874,15 @@ class PriorityAutomator:
                     priority_page.wait_for_timeout(400)
                     self._ensure_subform_open(priority_page, date_locator)
                     fill_note = self._fill_subform_row(priority_page, item)
+                    # Refresh cached row status after saving so the UI Live View reflects the update immediately
+                    refreshed = self._inspect_row_status(priority_page, item["priority_date"])
+                    if refreshed["status"] != "not_visible":
+                        row_cache[item["date"]] = refreshed
+                    is_updated = ("משעה=" in fill_note and "עד שעה=" in fill_note) or refreshed["status"] == "already_updated"
                     results.append(
                         {
                             "date": item["date"],
-                            "status": "updated" if ("משעה=" in fill_note and "עד שעה=" in fill_note) else "located",
+                            "status": "updated" if is_updated else "located",
                             "entry_time": item["entry_time"],
                             "exit_time": item["exit_time"],
                             "note": fill_note,
