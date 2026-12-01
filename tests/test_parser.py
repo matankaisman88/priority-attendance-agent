@@ -20,7 +20,7 @@ SAMPLE_REPORT = """תאריך\tיום\tכניסה\tיציאה\tקוד / סטטו
 
 
 def test_parse_sample_report() -> None:
-    records = parse_attendance_text(SAMPLE_REPORT)
+    records = parse_attendance_text(SAMPLE_REPORT, fill_gaps=False)
     assert len(records) == 7
 
     # 01/11 work day
@@ -49,7 +49,7 @@ def test_parse_sample_report() -> None:
 
 
 def test_summary_counts() -> None:
-    records = parse_attendance_text(SAMPLE_REPORT)
+    records = parse_attendance_text(SAMPLE_REPORT, fill_gaps=False)
     summary = summarize_records(records)
     assert summary["total_days"] == 7
     assert summary["reportable_days"] == 5
@@ -67,7 +67,7 @@ def test_parse_bittime_with_headers_and_single_spaces() -> None:
 30/11/2026 ב 08:00 17:00 עב-חוץ (לא מחושב) 9.00*
 סה"כ שעות לתקופה: 18.00
 """
-    records = parse_attendance_text(raw)
+    records = parse_attendance_text(raw, fill_gaps=False)
     assert len(records) == 3
     assert records[0].action == "report"
     assert records[0].status == "רגיל"
@@ -129,7 +129,7 @@ def test_parse_full_real_bittime_report() -> None:
 ====================================================================================================================================
 הדוח אושר ע"י עובד: 30149122 בתאריך 1/12/26 בשעה 8:23
 """
-    records = parse_attendance_text(raw)
+    records = parse_attendance_text(raw, fill_gaps=False)
     assert len(records) == 30
     summary = summarize_records(records)
     assert summary["reportable_days"] == 22
@@ -150,3 +150,28 @@ def test_classify_priority_row_empty_vs_reported() -> None:
     reported_row = "02/11/26 | 54,267 | קייסמן מתן | ב | 008:00 | 008:54 | -0.900 | 08:25 | 16:25 | ✔ | 008:00"
     assert automator._classify_row_text(empty_row)["status"] == "needs_update"
     assert automator._classify_row_text(reported_row)["status"] == "already_updated"
+
+
+def test_missing_date_row_is_inferred_from_weekday():
+    text = "1/11/26 א 8:00 17:00 ש.מתקן 9.00 9.00\nב 8:25 16:25 8.00 8.00\n"
+    recs = parse_attendance_text(text)
+    assert [r.date for r in recs] == ["01/11/2026", "02/11/2026"]
+    assert recs[1].entry_time == "08:25" and recs[1].exit_time == "16:25"
+
+
+def test_gap_days_are_filled_without_inventing_hours():
+    text = "1/11/26 א 8:00 17:00 רגיל 9.00\n4/11/26 ד 8:00 17:00 עב-חוץ\n9.00 9.00\n"
+    recs = {r.date: r for r in parse_attendance_text(text)}
+    assert recs["02/11/2026"].action == "skip_empty" and recs["02/11/2026"].entry_time is None
+    assert recs["04/11/2026"].hours == "9.00"
+
+
+def test_missing_exit_derived_from_hours_in_tsv():
+    text = "01/11/2026\tא\t08:00\t17:00\tרגיל\t9.00\n02/11/2026\tב\t08:25\t\tרגיל\t8.00\n"
+    recs = parse_attendance_text(text)
+    assert recs[1].exit_time == "16:25" and recs[1].action == "report"
+
+
+def test_single_time_without_label_is_not_guessed():
+    recs = parse_attendance_text("8/11/26 א 8:25 8.50\n")
+    assert recs[0].action == "skip_empty"

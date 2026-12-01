@@ -859,8 +859,11 @@ class PriorityAutomator:
         customer = mapping.get("project", self.config.default_project)
         task = mapping.get("task", self.config.default_task)
         activity = mapping.get("activity", self.config.default_activity)
-        entry_t = item.get("entry_time") or "08:00"
-        exit_t = item.get("exit_time") or "17:00"
+        entry_t = item.get("entry_time")
+        exit_t = item.get("exit_time")
+        if not entry_t or not exit_t:
+            # Never fabricate hours: refuse to touch Priority without real entry/exit times.
+            return "Skipped: missing entry/exit time in report (no hours were invented)"
 
         targets = [
             ("משעה", entry_t),
