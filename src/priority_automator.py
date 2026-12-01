@@ -905,12 +905,15 @@ class PriorityAutomator:
                 keys = [k for k in (self._date_key(x) for x in self._visible_date_rows(priority_page)) if k]
                 if not keys or target is None:
                     break
+                before_nav = self._visible_date_rows(priority_page)
                 if target > max(keys):
                     self._page_down_parent_grid(priority_page)
                 elif target < min(keys):
                     self._wheel_parent_grid(priority_page, up=True)
                 else:
                     break  # inside the rendered range but absent (e.g. no row for that date)
+                if self._visible_date_rows(priority_page) == before_nav:
+                    break  # the grid did not move: stop instead of spinning
         return row_cache
 
     PROBE_KEYS = {"Tab", "Shift+Tab", "Enter", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Escape"}
