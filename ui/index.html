@@ -612,6 +612,31 @@
       });
     }
 
+    // In-page confirmation (native confirm() may be silently blocked by the browser).
+    function askConfirm(title, message, confirmLabel, danger = true) {
+      return new Promise(resolve => {
+        const he = lang === "he";
+        const ov = document.createElement("div");
+        ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:10000;";
+        const box = document.createElement("div");
+        box.style.cssText = "background:#0f172a;color:#e5e7eb;border:1px solid " + (danger ? "rgba(239,68,68,.6)" : "rgba(148,163,184,.35)") + ";border-radius:14px;padding:22px;max-width:480px;width:92%;box-shadow:0 20px 60px rgba(0,0,0,.55);";
+        box.dir = he ? "rtl" : "ltr";
+        box.innerHTML = `
+          <h3 style="margin:0 0 8px;font-size:1.1rem;">${title}</h3>
+          <p style="margin:0 0 16px;opacity:.85;font-size:.93rem;line-height:1.55;">${message}</p>
+          <div style="display:flex;gap:8px;justify-content:flex-start;">
+            <button id="acYes" class="${danger ? "danger" : "primary"}" style="padding:10px 14px;">${confirmLabel}</button>
+            <button id="acNo" class="secondary" style="padding:10px 14px;">${he ? "ביטול" : "Cancel"}</button>
+          </div>`;
+        ov.appendChild(box);
+        document.body.appendChild(ov);
+        const done = v => { ov.remove(); resolve(v); };
+        box.querySelector("#acYes").onclick = () => done(true);
+        box.querySelector("#acNo").onclick = () => done(false);
+        ov.addEventListener("click", e => { if (e.target === ov) done(false); });
+      });
+    }
+
     // "Delete reports" (deletes the report rows of the work days). Two confirmations; with Dry Run on it only previews the plan.
     async function runTrueReset() {
       if (!document.getElementById("reportInput").value.trim()) {
@@ -621,13 +646,13 @@
       const he = lang === "he";
       if (!document.getElementById("dryRun").checked) {
         const first = he
-          ? "מחיקת דיווחים תמחק את שורות הדיווח (תת-הטופס) של כל ימי העבודה שבדוח ויחזיר אותם ל-000:00. ימי שישי/שבת ושורות אחרות לא ייגעו. להמשיך?"
-          : "Delete reports DELETES the report rows (subform) of every work day in the report and returns them to 000:00. Fridays/Saturdays and other rows are not touched. Continue?";
-        if (!confirm(first)) return;
+          ? "מחיקת דיווחים תמחק את שורות הדיווח (תת-הטופס) של כל ימי העבודה שבדוח ותחזיר אותם ל-000:00. ימי שישי/שבת ושורות אחרות לא ייגעו."
+          : "Delete reports DELETES the report rows (subform) of every work day in the report and returns them to 000:00. Fridays/Saturdays and other rows are not touched.";
+        if (!(await askConfirm(he ? "מחק דיווחים" : "Delete reports", first, he ? "המשך" : "Continue"))) return;
         const second = he
           ? "אישור אחרון: הפעולה אינה הפיכה והמידע שיימחק לא ישוחזר. למחוק עכשיו?"
           : "Final confirmation: this cannot be undone and the deleted data cannot be restored. Delete now?";
-        if (!confirm(second)) return;
+        if (!(await askConfirm(he ? "אישור אחרון" : "Final confirmation", second, he ? "מחק עכשיו" : "Delete now"))) return;
       }
       await runAutomation(true, true);
     }
