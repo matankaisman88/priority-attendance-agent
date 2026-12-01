@@ -347,22 +347,7 @@ class PriorityAutomator:
         if not found:
             return {"status": "not_visible", "row_text": ""}
 
-        normalized = " ".join(row_text.split())
-        # Priority shows 000:00 or 00:00 when a day has no reported hours yet
-        has_nonzero_hours = bool(
-            any(tok in normalized for tok in ("10600642", "10600168", "P2400960", "P1600592", "דיווח שעות", "_חופשה"))
-            or any(
-                part not in {"00:00", "000:00", "0:00"}
-                and len(part) in {4, 5, 6}
-                and ":" in part
-                and part.replace(":", "").isdigit()
-                for part in normalized.replace("|", " ").split()
-            )
-        )
-        return {
-            "status": "already_updated" if has_nonzero_hours else "needs_update",
-            "row_text": normalized,
-        }
+        return self._classify_row_text(row_text)
 
     def _scroll_grid_dom(self, priority_page: Any, *, to_top: bool = False) -> None:
         """Scroll Priority's scrollable containers via DOM JS + scroll/wheel events without switching Chrome tabs."""
@@ -470,6 +455,69 @@ class PriorityAutomator:
                 self._scroll_grid_dom(priority_page, to_top=False)
                 priority_page.wait_for_timeout(250)
         return row_cache
+
+    def inspect_dom(self) -> dict[str, Any]:
+        """Return live Priority DOM structure (tabs, subforms, inputs, headers) for exact selector targeting."""
+        cdp_endpoint = discover_cdp_url(self.config.cdp_url)
+
+        def _execute(browser: Any) -> dict[str, Any]:
+            priority_page = self._find_priority_page(browser)
+            if priority_page is None:
+                return {"error": "Priority page not found"}
+            frames_info = []
+            for idx, scope in enumerate(self._iter_scopes(priority_page)):
+                try:
+                    info = scope.evaluate(
+                        """() => {
+                            const vis = (el) => {
+                                const r = el.getBoundingClientRect();
+                                return r.width > 0 && r.height > 0;
+                            };
+                            const inputs = Array.from(document.querySelectorAll('input, textarea, select')).map(el => ({
+                                tag: el.tagName,
+                                type: el.type || '',
+                                name: el.name || '',
+                                id: el.id || '',
+                                aria: el.getAttribute('aria-label') || '',
+                                placeholder: el.getAttribute('placeholder') || '',
+                                title: el.getAttribute('title') || '',
+                                cls: (el.className || '').toString().slice(0, 60),
+                                val: (el.value || '').slice(0, 40),
+                                visible: vis(el),
+                            })).filter(x => x.visible);
+
+                            const clickables = Array.from(document.querySelectorAll('button, [role="tab"], [role="button"], a, .subform, [class*="subform"], [class*="tab"]'))
+                                .filter(vis)
+                                .map(el => ({
+                                    tag: el.tagName,
+                                    role: el.getAttribute('role') || '',
+                                    aria: el.getAttribute('aria-label') || '',
+                                    title: el.getAttribute('title') || '',
+                                    cls: (el.className || '').toString().slice(0, 60),
+                                    text: (el.innerText || '').trim().slice(0, 60),
+                                }))
+                                .filter(x => x.text || x.aria || x.title);
+
+                            const headers = Array.from(document.querySelectorAll('th, [role="columnheader"], [class*="header"], [class*="col"]'))
+                                .filter(vis)
+                                .map(el => (el.innerText || '').trim())
+                                .filter(t => t && t.length < 35);
+
+                            return {
+                                url: location.href,
+                                inputs: inputs.slice(0, 80),
+                                clickables: clickables.slice(0, 80),
+                                headers: Array.from(new Set(headers)).slice(0, 50),
+                            };
+                        }"""
+                    )
+                    if info["inputs"] or info["clickables"] or info["headers"]:
+                        frames_info.append({"frame_index": idx, **info})
+                except Exception as exc:
+                    frames_info.append({"frame_index": idx, "error": str(exc)})
+            return {"cdp_endpoint": cdp_endpoint, "frames": frames_info}
+
+        return _SHARED_CDP_SESSION.run_with_browser(cdp_endpoint, _execute)
 
     def analyze_priority(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Connect to Chrome Priority tab, navigate/filter to the month, and check if already updated."""

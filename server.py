@@ -101,6 +101,14 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, _check_chrome_cdp())
             return
 
+        if self.path == "/api/inspect-priority":
+            try:
+                info = PriorityAutomator().inspect_dom()
+                self._send_json(HTTPStatus.OK, info)
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def do_POST(self) -> None:  # noqa: N802
