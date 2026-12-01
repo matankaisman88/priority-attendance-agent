@@ -547,6 +547,13 @@
               ? `החודש כבר עודכן בפריוריטי! (${a.already_updated} מתוך ${a.total_reportable} ימי עבודה כבר מדווחים)`
               : `This month is already updated in Priority! (${a.already_updated} of ${a.total_reportable} work days already reported)`
           );
+        } else if (a.overall_status === "partial_scan") {
+          showPriorityAlert(
+            "warn",
+            lang === "he"
+              ? `נבדקו רק ${a.already_updated} מתוך ${a.total_reportable} ימי עבודה (${a.not_visible} ימים לא נראו בגלילה). גלול בפריוריטי לראש החודש או בדוק בתצוגה החיה למטה.`
+              : `Only ${a.already_updated} of ${a.total_reportable} work days were visible (${a.not_visible} not visible). Check the live table below.`
+          );
         } else if (a.overall_status === "partially_updated") {
           const pendingList = (a.pending_dates || []).join(", ");
           const actionBtn = `<button class="primary" onclick="runPartialFill()">${

@@ -302,21 +302,22 @@ class PriorityAutomator:
         }
 
     def _scroll_grid_dom(self, priority_page: Any, *, to_top: bool = False) -> None:
-        """Scroll Priority's scrollable containers via DOM JS without switching Chrome tabs."""
+        """Scroll Priority's scrollable containers via DOM JS + WheelEvent without switching Chrome tabs."""
         js = (
             """(toTop) => {
                 document.querySelectorAll('*').forEach(el => {
                     if (el.scrollHeight > el.clientHeight + 20) {
-                        const style = window.getComputedStyle(el);
-                        if (style.overflowY === 'auto' || style.overflowY === 'scroll' || el.tagName === 'TBODY') {
-                            if (toTop) {
-                                el.scrollTop = 0;
-                            } else {
-                                el.scrollTop = Math.min(el.scrollHeight, el.scrollTop + Math.max(250, el.clientHeight * 0.75));
-                            }
+                        if (toTop) {
+                            el.scrollTop = 0;
+                        } else {
+                            el.scrollTop = Math.min(el.scrollHeight, el.scrollTop + Math.max(250, el.clientHeight * 0.75));
                         }
                     }
                 });
+                const grid = document.querySelector('[role="grid"], table, tbody');
+                if (grid) {
+                    grid.dispatchEvent(new WheelEvent('wheel', { deltaY: toTop ? -2000 : 450, bubbles: true, cancelable: true }));
+                }
                 if (toTop) {
                     window.scrollTo(0, 0);
                 } else {
@@ -434,8 +435,10 @@ class PriorityAutomator:
 
                     total_reportable = len(reportable)
                     visible_count = already_updated + needs_update
-                    if visible_count > 0 and needs_update == 0:
+                    if visible_count > 0 and needs_update == 0 and not_visible == 0:
                         overall = "already_updated"
+                    elif already_updated > 0 and needs_update == 0 and not_visible > 0:
+                        overall = "partial_scan"
                     elif already_updated > 0 and needs_update > 0:
                         overall = "partially_updated"
                     elif needs_update > 0:
