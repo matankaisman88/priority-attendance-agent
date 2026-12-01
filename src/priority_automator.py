@@ -9,6 +9,7 @@ Safety invariants enforced by this module:
 from __future__ import annotations
 
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
@@ -128,13 +129,16 @@ class _ProgressList(list):
     def __init__(self, path: str | None) -> None:
         super().__init__()
         self._path = path
+        self._last = time.monotonic()
 
     def append(self, item: Any) -> None:  # noqa: D401
         super().append(item)
+        now = time.monotonic()
+        seconds, self._last = now - self._last, now
         if self._path:
             try:
                 with open(self._path, "a", encoding="utf-8") as fh:
-                    fh.write(f"{item.get('date')} {item.get('status')} {str(item.get('note') or item.get('error') or '')[:120]}\n")
+                    fh.write(f"{item.get('date')} {item.get('status')} [{seconds:.1f}s] {str(item.get('note') or item.get('error') or '')[:110]}\n")
             except Exception:
                 pass
 
@@ -499,6 +503,13 @@ class PriorityAutomator:
 
     def _ensure_ready(self, priority_page: Any, first_date: str) -> None:
         """Re-open the form / re-select the month if something (e.g. a popup) closed or reset the screen."""
+        parts = first_date.split("/")
+        suffix = "/".join(parts[1:])
+        # Fast path: no popup and the report's month is on screen -> nothing to do.
+        if not self._dismiss_priority_modal_if_any(priority_page) and any(
+            d.endswith(suffix) for d in self._visible_date_rows(priority_page)
+        ):
+            return
         self._recover_grid_state(priority_page)
         if self.wedged:
             return
@@ -510,6 +521,33 @@ class PriorityAutomator:
             if label:
                 self._select_saved_search(priority_page, label)
             self.trace.append("ensure_ready: form/month was restored")
+
+    def _row_text_fast(self, priority_page: Any, candidates: list[str]) -> str | None:
+        """'a | b | c ...' text of the grid row whose first cell is one of `candidates` (None if not rendered)."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                line = scope.evaluate(
+                    """(cands) => {
+                        for (const tr of document.querySelectorAll('tr, [role="row"]')) {
+                            const parts = [];
+                            tr.querySelectorAll('input, textarea, select, td, [role="gridcell"]').forEach(el => {
+                                const tag = el.tagName;
+                                let v = '';
+                                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') v = (el.value || '').trim();
+                                else if (!el.querySelector('input, textarea, select')) v = (el.innerText || '').trim();
+                                if (v) parts.push(v);
+                            });
+                            if (parts.length && cands.includes(parts[0])) return parts.join(' | ');
+                        }
+                        return null;
+                    }""",
+                    candidates,
+                )
+                if line:
+                    return line
+            except Exception:
+                continue
+        return None
 
     def _inspect_row_status(
         self,
@@ -524,7 +562,12 @@ class PriorityAutomator:
         row_text = ""
         found = False
 
-        # First check extracted grid rows (handles Priority Web <input> cells)
+        # Fast path: read just this day's row (one small evaluate per frame) instead of the whole grid
+        fast = self._row_text_fast(priority_page, candidates)
+        if fast:
+            return self._classify_row_text(fast, expected_entry, expected_exit)
+
+        # Slow path: extracted grid rows (handles Priority Web <input> cells)
         for scope in self._iter_scopes(priority_page):
             data = self._extract_scope_grid_data(scope)
             for row in data["rows"]:
@@ -643,6 +686,25 @@ class PriorityAutomator:
             if self._visible_date_rows(priority_page) == before:
                 break
 
+    @staticmethod
+    def _date_key(value: str) -> tuple[int, int, int] | None:
+        """Sortable key (yy, mm, dd) of a DD/MM/YY(YY) date string, or None."""
+        parts = (value or "").strip().split("/")
+        if len(parts) != 3 or not all(p.isdigit() for p in parts):
+            return None
+        d, m, y = (int(p) for p in parts)
+        return (y % 100, m, d)
+
+    def _wait_dates_change(self, priority_page: Any, before: list[str], timeout_ms: int = 900) -> bool:
+        """Poll (100 ms steps) until the rendered grid dates differ from `before`; True if they changed."""
+        waited = 0
+        while waited < timeout_ms:
+            priority_page.wait_for_timeout(100)
+            waited += 100
+            if self._visible_date_rows(priority_page) != before:
+                return True
+        return False
+
     def _wheel_parent_grid(self, priority_page: Any, up: bool = False) -> None:
         """Scroll the parent grid with a real mouse wheel over its rows (what a user does)."""
         sign = -1 if up else 1
@@ -663,8 +725,7 @@ class PriorityAutomator:
                     priority_page.mouse.move(pos["x"], pos["y"])
                     for delta in (320, 640, 1100):  # grow until the grid really moves
                         priority_page.mouse.wheel(0, sign * delta)
-                        priority_page.wait_for_timeout(700)
-                        if self._visible_date_rows(priority_page) != before:
+                        if self._wait_dates_change(priority_page, before, 900):
                             break
                     return
             except Exception:
@@ -1277,37 +1338,62 @@ class PriorityAutomator:
             msg = f"Automation error ({type(exc).__name__}): {exc}"
         return {"mode": "error", "cdp_endpoint": cdp_endpoint, "error": msg}
 
+    def _tag_date_element(self, priority_page: Any, candidates: list[str]) -> Any | None:
+        """Tag + return the grid cell whose live value is one of `candidates` (rendered rows only), or None."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                found = scope.evaluate(
+                    """(cands) => {
+                        document.querySelectorAll('[data-agent-target]').forEach(e => e.removeAttribute('data-agent-target'));
+                        for (const el of document.querySelectorAll('input, td, [role="gridcell"]')) {
+                            const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
+                                ? String(el.value || '').trim()
+                                : String(el.innerText || '').trim();
+                            if (cands.includes(val)) {
+                                el.setAttribute('data-agent-target', '1');
+                                return true;
+                            }
+                        }
+                        return false;
+                    }""",
+                    candidates,
+                )
+                if found:
+                    return scope.locator('[data-agent-target="1"]').first
+            except Exception:
+                continue
+        return None
+
     def _locate_date_element(self, priority_page: Any, priority_date: str) -> Any | None:
-        """Locate a date cell/input in Priority across all frames, checking live JS .value."""
+        """Locate a date cell/input across all frames (live JS .value).
+
+        Fast path: look at the rendered rows first and scroll from the CURRENT position towards the target
+        (days are processed in date order, so this is usually 0-1 steps). Fallback: rewind to the top."""
         short_no_zero = "/".join(str(int(p)) if idx < 2 else p for idx, p in enumerate(priority_date.split("/")))
         candidates = list(dict.fromkeys([priority_date, short_no_zero]))
+        target = self._date_key(priority_date)
+
+        for _step in range(25):
+            loc = self._tag_date_element(priority_page, candidates)
+            if loc is not None:
+                return loc
+            keys = [k for k in (self._date_key(d) for d in self._visible_date_rows(priority_page)) if k]
+            if not keys or target is None:
+                break
+            if target > max(keys):
+                self._page_down_parent_grid(priority_page)
+            elif target < min(keys):
+                self._wheel_parent_grid(priority_page, up=True)
+            else:
+                break  # inside the rendered range but not found: use the slow path
 
         self._scroll_grid_to_top(priority_page)
         for _scroll_try in range(16):
-            for scope in self._iter_scopes(priority_page):
-                try:
-                    found = scope.evaluate(
-                        """(cands) => {
-                            document.querySelectorAll('[data-agent-target]').forEach(e => e.removeAttribute('data-agent-target'));
-                            for (const el of document.querySelectorAll('input, td, [role="gridcell"]')) {
-                                const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
-                                    ? String(el.value || '').trim()
-                                    : String(el.innerText || '').trim();
-                                if (cands.includes(val)) {
-                                    el.setAttribute('data-agent-target', '1');
-                                    return true;
-                                }
-                            }
-                            return false;
-                        }""",
-                        candidates,
-                    )
-                    if found:
-                        return scope.locator('[data-agent-target="1"]').first
-                except Exception:
-                    continue
+            loc = self._tag_date_element(priority_page, candidates)
+            if loc is not None:
+                return loc
             seen = self._visible_date_rows(priority_page)
-            self.trace.append(f"locate {priority_date} try{_scroll_try}: {seen[:1]}..{seen[-1:]}")
+            self.trace.append(f"locate {priority_date} (slow path) try{_scroll_try}: {seen[:1]}..{seen[-1:]}")
             self._page_down_parent_grid(priority_page)
         return None
 
@@ -1717,10 +1803,12 @@ class PriorityAutomator:
                     if not self._mouse_click_cell(priority_page, scope, label):
                         priority_page.wait_for_timeout(500)
                         continue
-                priority_page.wait_for_timeout(550)
-                found = self._active_under_header(label, priority_page)
-                if found is not None:
-                    return found
+                found = None
+                for _poll in range(8):  # up to ~0.8 s, ends as soon as the cell is active
+                    priority_page.wait_for_timeout(100)
+                    found = self._active_under_header(label, priority_page)
+                    if found is not None:
+                        return found
                 self.trace.append(f"activate {label}: attempt {attempt} clicked but focus is not under that header")
         return None
 
@@ -1783,8 +1871,17 @@ class PriorityAutomator:
             if self._answer_delete_dialog(priority_page, confirm=True) is None:
                 break
             deleted += 1
-            priority_page.wait_for_timeout(1500)
             self._dismiss_priority_modal_if_any(priority_page)
+            # Wait only until Priority has applied the deletion (the day's row text changed), max ~3 s,
+            # so the next loop round never works on a stale row (e.g. never presses trash on the blank row).
+            before_text = state.get("row_text", "")
+            for _poll in range(15):
+                priority_page.wait_for_timeout(200)
+                now_text = self._row_text_fast(
+                    priority_page, [item["priority_date"], "/".join(str(int(x)) if i < 2 else x for i, x in enumerate(item["priority_date"].split("/")))]
+                )
+                if now_text and " ".join(now_text.split()) != before_text:
+                    break
 
         final = self._inspect_row_status(priority_page, item["priority_date"])
         ok = final["status"] == "needs_update"
