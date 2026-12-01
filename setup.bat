@@ -88,8 +88,17 @@ if "%CDP_READY%"=="1" (
     echo WARNING: Google Chrome was not found in standard locations.
 )
 
-:: Create Desktop shortcut to launch without a terminal
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Priority Attendance.lnk'); $lnk.TargetPath = '%~dp0Priority Attendance.vbs'; $lnk.WorkingDirectory = '%~dp0'; $lnk.Description = 'Priority Attendance Agent (No Terminal)'; $lnk.Save()"
+:: Create Desktop shortcut to launch without a terminal (using VBScript to work under PowerShell Constrained Language Mode)
+set "MK_LNK=%TEMP%\mk_priority_lnk.vbs"
+> "%MK_LNK%" echo Set ws = CreateObject("WScript.Shell")
+>> "%MK_LNK%" echo desktop = ws.SpecialFolders("Desktop")
+>> "%MK_LNK%" echo Set lnk = ws.CreateShortcut(desktop ^& "\Priority Attendance.lnk")
+>> "%MK_LNK%" echo lnk.TargetPath = "%~dp0Priority Attendance.vbs"
+>> "%MK_LNK%" echo lnk.WorkingDirectory = "%~dp0"
+>> "%MK_LNK%" echo lnk.Description = "Priority Attendance Agent (No Terminal)"
+>> "%MK_LNK%" echo lnk.Save
+cscript //nologo "%MK_LNK%"
+del /q "%MK_LNK%" >nul 2>&1
 echo Created Desktop shortcut: Priority Attendance.lnk
 
 echo.
