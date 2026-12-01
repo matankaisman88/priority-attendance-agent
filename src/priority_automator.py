@@ -594,7 +594,7 @@ class PriorityAutomator:
         return None
 
     def _fill_subform_row(self, priority_page: Any, item: dict[str, Any]) -> str:
-        """Attempt to fill Priority's subform fields (משעה, עד שעה, לקוח, פרויקט, פעילות) by aria-label."""
+        """Fill Priority's subform fields (משעה, עד שעה, לקוח, פרויקט, פעילות) by aria-label or column header."""
         mapping = self.config.status_mapping.get(item["status"], {"mode": "work"})
         customer = mapping.get("project", self.config.default_project)
         task = mapping.get("task", self.config.default_task)
@@ -602,23 +602,26 @@ class PriorityAutomator:
         entry_t = item.get("entry_time") or "08:00"
         exit_t = item.get("exit_time") or "17:00"
 
-        field_values = [
-            ('input[aria-label*="משעה"]', entry_t),
-            ('input[aria-label*="עד שעה"]', exit_t),
-            ('input[aria-label*="לקוח"]', customer),
-            ('input[aria-label*="פרויקט"]', task),
-            ('input[aria-label*="פעילות"]', activity),
+        targets = [
+            ("משעה", entry_t),
+            ("עד שעה", exit_t),
+            ("לקוח", customer),
+            ("פרויקט", task),
+            ("פעילות", activity),
         ]
         filled: list[str] = []
+
+        # Strategy 1: aria-label / placeholder match
         for scope in self._iter_scopes(priority_page):
-            for selector, val in field_values:
+            for label, val in targets:
+                sel = f'input[aria-label*="{label}"], input[placeholder*="{label}"]'
                 try:
-                    inp = scope.locator(selector).last
+                    inp = scope.locator(sel).last
                     if inp.count() > 0 and inp.is_visible(timeout=400):
                         inp.click(timeout=1000)
                         inp.fill(val)
                         inp.press("Tab")
-                        filled.append(f"{selector}={val}")
+                        filled.append(f"{label}={val}")
                 except Exception:
                     continue
             if filled:
@@ -628,7 +631,70 @@ class PriorityAutomator:
                 except Exception:
                     pass
                 return f"Filled: {', '.join(filled)}"
-        return "Selected row (subform inputs not matched by aria-label)"
+
+        # Strategy 2: Map column headers (th / [role="columnheader"]) in the subform grid to cells
+        for scope in self._iter_scopes(priority_page):
+            try:
+                tagged = scope.evaluate(
+                    """(labels) => {
+                        document.querySelectorAll('[data-subform-field]').forEach(e => e.removeAttribute('data-subform-field'));
+                        const grids = document.querySelectorAll('table, [role="grid"]');
+                        const foundLabels = [];
+                        for (const grid of grids) {
+                            const headers = Array.from(grid.querySelectorAll('th, [role="columnheader"]'));
+                            const colMap = {};
+                            headers.forEach((th, idx) => {
+                                const txt = (th.innerText || '').trim();
+                                for (const lbl of labels) {
+                                    if (txt.includes(lbl) && !(lbl in colMap)) {
+                                        colMap[lbl] = idx;
+                                    }
+                                }
+                            });
+                            if ('משעה' in colMap || 'עד שעה' in colMap) {
+                                const rows = Array.from(grid.querySelectorAll('tbody tr, [role="row"]'))
+                                    .filter(r => r.querySelectorAll('td, [role="gridcell"]').length > 2);
+                                const targetRow = rows[rows.length - 1];
+                                if (targetRow) {
+                                    const cells = Array.from(targetRow.querySelectorAll('td, [role="gridcell"]'));
+                                    for (const [lbl, idx] of Object.entries(colMap)) {
+                                        const cell = cells[idx];
+                                        if (cell) {
+                                            const target = cell.querySelector('input, textarea') || cell;
+                                            target.setAttribute('data-subform-field', lbl);
+                                            foundLabels.push(lbl);
+                                        }
+                                    }
+                                    if (foundLabels.length) return { found: foundLabels, headers: headers.map(h => (h.innerText || '').trim()).filter(Boolean) };
+                                }
+                            }
+                        }
+                        const allHeaders = Array.from(document.querySelectorAll('th, [role="columnheader"]'))
+                            .map(h => (h.innerText || '').trim()).filter(Boolean);
+                        return { found: [], headers: allHeaders.slice(0, 30) };
+                    }""",
+                    [lbl for lbl, _ in targets],
+                )
+                if tagged and tagged.get("found"):
+                    for label, val in targets:
+                        if label in tagged["found"]:
+                            loc = scope.locator(f'[data-subform-field="{label}"]').first
+                            loc.click(timeout=1000)
+                            if loc.evaluate("el => el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'"):
+                                loc.fill(val)
+                            else:
+                                priority_page.keyboard.type(val)
+                            priority_page.keyboard.press("Tab")
+                            filled.append(f"{label}={val}")
+                    priority_page.keyboard.press("ArrowDown")
+                    priority_page.wait_for_timeout(400)
+                    return f"Filled: {', '.join(filled)}"
+                elif tagged and tagged.get("headers"):
+                    return f"Selected row (subform headers seen: {', '.join(tagged['headers'][:15])})"
+            except Exception:
+                continue
+
+        return "Selected row (subform inputs not matched)"
 
     def run(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Execute (or dry-run) the attendance update in Priority."""
