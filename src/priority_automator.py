@@ -596,6 +596,41 @@ class PriorityAutomator:
             priority_page.wait_for_timeout(250)
         return None
 
+    def _ensure_subform_open(self, priority_page: Any, date_locator: Any) -> None:
+        """Ensure the Priority subform ('דווח שעות לפרוייקט' with משעה/עד שעה) is expanded/focused."""
+        if self._any_scope_contains(priority_page, "משעה"):
+            return
+
+        # 1. Try clicking a subform tab/button named 'דווח שעות לפרוייקט'
+        for scope in self._iter_scopes(priority_page):
+            try:
+                tabs = scope.locator('[role="tab"], button, a, .tab, span').filter(has_text="דווח שעות לפרוייקט")
+                cnt = tabs.count()
+                for idx in range(cnt):
+                    el = tabs.nth(idx)
+                    if el.is_visible(timeout=300):
+                        el.click(timeout=1000)
+                        priority_page.wait_for_timeout(500)
+                        if self._any_scope_contains(priority_page, "משעה"):
+                            return
+            except Exception:
+                continue
+
+        # 2. Try F6 (Priority shortcut to enter subform) or double-click on the selected date row
+        try:
+            priority_page.keyboard.press("F6")
+            priority_page.wait_for_timeout(500)
+            if self._any_scope_contains(priority_page, "משעה"):
+                return
+        except Exception:
+            pass
+
+        try:
+            date_locator.dblclick(timeout=1500)
+            priority_page.wait_for_timeout(600)
+        except Exception:
+            pass
+
     def _fill_subform_row(self, priority_page: Any, item: dict[str, Any]) -> str:
         """Fill Priority's subform fields (משעה, עד שעה, לקוח, פרויקט, פעילות) by aria-label or column header."""
         mapping = self.config.status_mapping.get(item["status"], {"mode": "work"})
@@ -806,11 +841,12 @@ class PriorityAutomator:
                         continue
 
                     priority_page.wait_for_timeout(400)
+                    self._ensure_subform_open(priority_page, date_locator)
                     fill_note = self._fill_subform_row(priority_page, item)
                     results.append(
                         {
                             "date": item["date"],
-                            "status": "updated" if fill_note.startswith("Filled:") else "located",
+                            "status": "updated" if ("משעה=" in fill_note and "עד שעה=" in fill_note) else "located",
                             "entry_time": item["entry_time"],
                             "exit_time": item["exit_time"],
                             "note": fill_note,
