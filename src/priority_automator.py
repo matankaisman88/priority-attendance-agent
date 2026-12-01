@@ -1399,6 +1399,16 @@ class PriorityAutomator:
 
     def _ensure_subform_open(self, priority_page: Any, date_locator: Any) -> None:
         """Ensure the Priority subform ('דווח שעות לפרוייקט' with משעה/עד שעה) is expanded."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                if scope.evaluate(
+                    """() => Array.from(document.querySelectorAll('div, span, th, label')).some(el => {
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0 && (el.innerText || '').trim() === '\u05de\u05e9\u05e2\u05d4'; })"""
+                ):
+                    return
+            except Exception:
+                continue
         if self._any_scope_contains(priority_page, "משעה"):
             return
 
@@ -1629,7 +1639,7 @@ class PriorityAutomator:
             for attempt_val in (val, val.replace(":", "")):
                 priority_page.keyboard.press("Control+A")
                 priority_page.keyboard.press("Backspace")
-                priority_page.keyboard.type(attempt_val, delay=35)
+                priority_page.keyboard.type(attempt_val, delay=15)
                 priority_page.wait_for_timeout(120)
                 cur_val = scope.evaluate(
                     "() => (document.activeElement && 'value' in document.activeElement) ? String(document.activeElement.value).trim() : ''"
@@ -1639,7 +1649,7 @@ class PriorityAutomator:
         else:
             priority_page.keyboard.press("Control+A")
             priority_page.keyboard.press("Backspace")
-            priority_page.keyboard.type(val, delay=25)
+            priority_page.keyboard.type(val, delay=12)
 
     def _active_input_aligned_with_header(self, scope: Any, label: str) -> bool:
         """True if the focused <input> sits horizontally under the subform column header `label`."""
@@ -1935,24 +1945,24 @@ class PriorityAutomator:
                 return note
             if tab:
                 priority_page.keyboard.press("Tab")
-                priority_page.wait_for_timeout(300)
+                priority_page.wait_for_timeout(150)
             popup_msg = self._dismiss_priority_modal_if_any(priority_page)
             if popup_msg:
                 return abort(f"Priority popup after {label}: {popup_msg[:140]}", typed)
 
         # Back to the start time (same row: no validation yet).
-        priority_page.wait_for_timeout(400)  # let the activity lookup list close
+        priority_page.wait_for_timeout(250)  # let the activity lookup list close
         note = type_under("משעה", entry_t, typed)
         if note:
             return note
         priority_page.keyboard.press("Tab")
-        priority_page.wait_for_timeout(300)
+        priority_page.wait_for_timeout(150)
         popup_msg = self._dismiss_priority_modal_if_any(priority_page)
         if popup_msg:
             return abort(f"Priority popup after משעה: {popup_msg[:140]}", typed)
 
         priority_page.keyboard.press("ArrowDown")  # saves the row
-        priority_page.wait_for_timeout(1200)
+        priority_page.wait_for_timeout(700)
         popup = self._dismiss_priority_modal_if_any(priority_page)
         if popup:
             # Priority rejected the row (e.g. business rule 5407: activity is mandatory). Never leave the broken
@@ -2103,21 +2113,39 @@ class PriorityAutomator:
                 }
 
             try:
+                run_started = time.monotonic()
                 reportable = [p for p in plan if p["action"] == "update_only"]
                 self._ensure_attendance_form_open(priority_page)
                 self._ensure_month_filtered(priority_page, reportable)
                 if self.wedged:
                     return {"mode": "error", "cdp_endpoint": cdp_endpoint, "error": self.WEDGED_MESSAGE}
-                row_cache = self._scan_all_month_rows(priority_page, reportable)
-                if any(v["status"] == "not_visible" for v in row_cache.values()):
-                    self.trace.append("rescan: some days were not seen, scanning again from the top")
-                    row_cache = self._scan_all_month_rows(priority_page, reportable)
+                self.trace.append(f"t+{time.monotonic() - run_started:.1f}s month ready")
+                row_cache: dict[str, dict[str, Any]] = {}  # filled lazily, one day at a time
                 for item in plan:
                     if item["action"] == "skip":
                         results.append({"date": item["date"], "status": "skipped", "reason": item["reason"]})
                         continue
 
-                    row_info = row_cache.get(item["date"], {"status": "not_visible", "row_text": ""})
+                    self._ensure_ready(priority_page, reportable[0]["priority_date"])
+                    if self.wedged:
+                        results.append({"date": item["date"], "status": "stopped", "error": self.WEDGED_MESSAGE})
+                        break
+                    # Locate the day's row (moves from the current grid position), then read it right here.
+                    date_locator = self._locate_date_element(priority_page, item["priority_date"])
+                    if date_locator is None:
+                        row_cache[item["date"]] = {"status": "not_visible", "row_text": ""}
+                        results.append(
+                            {
+                                "date": item["date"],
+                                "status": "not_found",
+                                "error": f"Row {item['priority_date']} not visible in current grid",
+                            }
+                        )
+                        continue
+                    row_info = self._inspect_row_status(
+                        priority_page, item["priority_date"], item.get("entry_time"), item.get("exit_time")
+                    )
+                    row_cache[item["date"]] = row_info
                     was_mismatch = row_info["status"] == "mismatch"
                     item["_empty_row"] = row_info["status"] == "needs_update"
                     was_overwrite = self.config.overwrite_all and row_info["status"] in ("already_updated", "mismatch")
@@ -2139,22 +2167,6 @@ class PriorityAutomator:
                         )
                         continue
                     if row_info["status"] == "not_visible":
-                        results.append(
-                            {
-                                "date": item["date"],
-                                "status": "not_found",
-                                "error": f"Row {item['priority_date']} not visible in current grid",
-                            }
-                        )
-                        continue
-
-                    self._ensure_ready(priority_page, reportable[0]["priority_date"])
-                    if self.wedged:
-                        results.append({"date": item["date"], "status": "stopped", "error": self.WEDGED_MESSAGE})
-                        break
-                    # Locate the date row across Priority frames (checks live JS .value)
-                    date_locator = self._locate_date_element(priority_page, item["priority_date"])
-                    if date_locator is None:
                         results.append(
                             {
                                 "date": item["date"],
@@ -2188,7 +2200,7 @@ class PriorityAutomator:
                         )
                         continue
 
-                    priority_page.wait_for_timeout(400)
+                    priority_page.wait_for_timeout(150)
                     # The first click does not always move the cursor to this day: click again (max 2 retries)
                     # before anything is typed or deleted.
                     for _retry in range(2):
@@ -2198,7 +2210,7 @@ class PriorityAutomator:
                             date_locator.click(timeout=3000, force=True)
                         except Exception:
                             break
-                        priority_page.wait_for_timeout(500)
+                        priority_page.wait_for_timeout(250)
                     self._snap(priority_page, f"day_clicked_{item['date'].replace('/', '-')}")
                     self._ensure_subform_open(priority_page, date_locator)
                     if self.config.reset_zero:
