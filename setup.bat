@@ -43,7 +43,7 @@ echo.
 :: 4. Install dependencies and Playwright
 echo [4/6] Installing Python dependencies from requirements.txt...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
-".venv\Scripts\pip.exe" install -r requirements.txt
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 (
     echo ERROR: Failed to install requirements.
     pause
