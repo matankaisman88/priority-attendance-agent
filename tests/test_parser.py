@@ -224,3 +224,25 @@ def test_delete_is_only_allowed_for_an_approved_true_reset() -> None:
     assert PriorityAutomator(AutomatorConfig(reset_zero=True)).delete_allowed is False  # chosen but not approved
     assert PriorityAutomator(AutomatorConfig(user_approved_delete=True)).delete_allowed is False  # approved, no reset
     assert PriorityAutomator(AutomatorConfig(reset_zero=True, user_approved_delete=True)).delete_allowed is True
+
+
+def test_every_internal_method_call_exists() -> None:
+    """Guards against deleting a helper that another code path still calls (e.g. _reset_day)."""
+    import re
+    from pathlib import Path
+
+    from src.priority_automator import PriorityAutomator
+
+    src = (Path(__file__).resolve().parent.parent / "src" / "priority_automator.py").read_text(encoding="utf-8")
+    called = set(re.findall(r"self\.(_\w+)\(", src))
+    missing = sorted(m for m in called if not hasattr(PriorityAutomator, m))
+    assert not missing, f"methods called but not defined: {missing}"
+
+
+def test_error_result_distinguishes_connection_failures_from_other_errors() -> None:
+    from src.priority_automator import PriorityAutomator
+
+    conn = PriorityAutomator._error_result(RuntimeError("BrowserType.connect_over_cdp: Timeout 15000ms exceeded"), "ws://x")
+    other = PriorityAutomator._error_result(AttributeError("no attribute '_reset_day'"), "ws://x")
+    assert "Could not connect to Chrome" in conn["error"]
+    assert "Could not connect" not in other["error"] and "AttributeError" in other["error"]

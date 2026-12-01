@@ -1262,15 +1262,20 @@ class PriorityAutomator:
         try:
             return _SHARED_CDP_SESSION.run_with_browser(cdp_endpoint, _execute)
         except Exception as exc:
-            return {
-                "mode": "error",
-                "cdp_endpoint": cdp_endpoint,
-                "error": (
-                    f"Could not connect to Chrome at {cdp_endpoint}. "
-                    "Make sure Chrome is open with Remote Debugging enabled and approved. "
-                    f"(details: {exc})"
-                ),
-            }
+            return self._error_result(exc, cdp_endpoint)
+
+    @staticmethod
+    def _error_result(exc: Exception, cdp_endpoint: str) -> dict[str, Any]:
+        """Error payload: a real connection failure is described as such; any other failure keeps its own type/text."""
+        if "connect_over_cdp" in str(exc) or isinstance(exc, (ConnectionError, TimeoutError)):
+            msg = (
+                f"Could not connect to Chrome at {cdp_endpoint}. "
+                "Make sure Chrome is open with Remote Debugging enabled and approved (click Allow). "
+                f"(details: {exc})"
+            )
+        else:
+            msg = f"Automation error ({type(exc).__name__}): {exc}"
+        return {"mode": "error", "cdp_endpoint": cdp_endpoint, "error": msg}
 
     def _locate_date_element(self, priority_page: Any, priority_date: str) -> Any | None:
         """Locate a date cell/input in Priority across all frames, checking live JS .value."""
@@ -1719,6 +1724,77 @@ class PriorityAutomator:
                 self.trace.append(f"activate {label}: attempt {attempt} clicked but focus is not under that header")
         return None
 
+    def _click_toolbar_trash(self, priority_page: Any) -> bool:
+        """Click the toolbar delete icon (acts on the focused subform row). Caller must have focused a subform cell."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                if not self._active_in_subform(scope):
+                    continue
+                icons = scope.locator('[class*="icon-new_delete"]')
+                for i in range(min(icons.count(), 6)):
+                    if icons.nth(i).is_visible():
+                        icons.nth(i).click(timeout=1500, force=True)
+                        return True
+            except Exception:
+                continue
+        return False
+
+    def _answer_delete_dialog(self, priority_page: Any, confirm: bool) -> str | None:
+        """Handle Priority's 'למחוק את הפריט?' confirmation. Returns its text, or None if no such dialog."""
+        for _ in range(8):
+            for scope in self._iter_scopes(priority_page):
+                try:
+                    dlg = scope.locator('dialog[open], [role="dialog"]').first
+                    if dlg.count() > 0 and dlg.is_visible(timeout=250):
+                        text = " ".join(dlg.inner_text(timeout=500).split())
+                        if "למחוק" not in text:
+                            return None  # some other dialog: never confirm it
+                        wanted = "כן" if confirm else "ביטול"
+                        btn = dlg.locator("button").filter(has_text=wanted).first
+                        if btn.count() > 0:
+                            btn.click(timeout=1500)
+                            return text
+                except Exception:
+                    continue
+            priority_page.wait_for_timeout(250)
+        return None
+
+    def _reset_day(self, priority_page: Any, item: dict[str, Any]) -> dict[str, Any]:
+        """TRUE RESET of one day: delete the day's report rows in the subform until the day is back to 000:00.
+
+        Only runs when the user chose the true reset AND approved deletion (delete_allowed). It deletes subform
+        rows only, never the parent day record, and only for work days of the report."""
+        base = {"date": item["date"]}
+        if not self.delete_allowed:
+            return {**base, "status": "reset_failed", "note": "Deletion is not approved (delete_allowed is false)"}
+        active_date = self._current_parent_date(priority_page)
+        if not self._same_date(active_date, item["priority_date"]):
+            return {**base, "status": "reset_failed", "note": f"Skipped: cursor is on {active_date!r}, not on {item['priority_date']}"}
+
+        deleted = 0
+        for _ in range(8):
+            state = self._inspect_row_status(priority_page, item["priority_date"])
+            if state["status"] != "already_updated":
+                break  # needs_update == the day is back to 000:00 (not_visible: stop, verified below)
+            if self._activate_subform_cell(priority_page, "עד שעה") is None:
+                break
+            if not self._click_toolbar_trash(priority_page):
+                break
+            if self._answer_delete_dialog(priority_page, confirm=True) is None:
+                break
+            deleted += 1
+            priority_page.wait_for_timeout(1500)
+            self._dismiss_priority_modal_if_any(priority_page)
+
+        final = self._inspect_row_status(priority_page, item["priority_date"])
+        ok = final["status"] == "needs_update"
+        return {
+            **base,
+            "status": "reset_done" if ok else "reset_failed",
+            "deleted_rows": deleted,
+            "note": f"Deleted {deleted} report row(s); day is {'back to 000:00' if ok else 'NOT zero: ' + final.get('row_text', '')}",
+        }
+
     def _fill_by_tab_order(
         self, priority_page: Any, entry_t: str, exit_t: str, customer: str, task: str, activity: str
     ) -> str | None:
@@ -2016,6 +2092,17 @@ class PriorityAutomator:
                         continue
 
                     priority_page.wait_for_timeout(400)
+                    # The first click does not always move the cursor to this day: click again (max 2 retries)
+                    # before anything is typed or deleted.
+                    for _retry in range(2):
+                        if self._same_date(self._current_parent_date(priority_page), item["priority_date"]):
+                            break
+                        try:
+                            date_locator.click(timeout=3000, force=True)
+                        except Exception:
+                            break
+                        priority_page.wait_for_timeout(500)
+                    self._snap(priority_page, f"day_clicked_{item['date'].replace('/', '-')}")
                     self._ensure_subform_open(priority_page, date_locator)
                     if self.config.reset_zero:
                         results.append(self._reset_day(priority_page, item))
@@ -2067,12 +2154,4 @@ class PriorityAutomator:
         try:
             return _SHARED_CDP_SESSION.run_with_browser(cdp_endpoint, _execute)
         except Exception as exc:
-            return {
-                "mode": "error",
-                "cdp_endpoint": cdp_endpoint,
-                "error": (
-                    f"Could not connect to Chrome at {cdp_endpoint}. "
-                    "Make sure Chrome is open with Remote Debugging enabled and approved. "
-                    f"(details: {exc})"
-                ),
-            }
+            return self._error_result(exc, cdp_endpoint)
