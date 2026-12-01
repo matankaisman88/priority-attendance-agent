@@ -560,6 +560,76 @@ class PriorityAutomator:
                 ),
             }
 
+    def _locate_date_element(self, priority_page: Any, priority_date: str) -> Any | None:
+        """Locate a date cell/input in Priority across all frames, checking live JS .value."""
+        short_no_zero = "/".join(str(int(p)) if idx < 2 else p for idx, p in enumerate(priority_date.split("/")))
+        candidates = list(dict.fromkeys([priority_date, short_no_zero]))
+
+        self._scroll_grid_to_top(priority_page)
+        for _scroll_try in range(8):
+            for scope in self._iter_scopes(priority_page):
+                try:
+                    found = scope.evaluate(
+                        """(cands) => {
+                            document.querySelectorAll('[data-agent-target]').forEach(e => e.removeAttribute('data-agent-target'));
+                            for (const el of document.querySelectorAll('input, td, [role="gridcell"]')) {
+                                const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
+                                    ? String(el.value || '').trim()
+                                    : String(el.innerText || '').trim();
+                                if (cands.includes(val)) {
+                                    el.setAttribute('data-agent-target', '1');
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }""",
+                        candidates,
+                    )
+                    if found:
+                        return scope.locator('[data-agent-target="1"]').first
+                except Exception:
+                    continue
+            self._scroll_grid_dom(priority_page, to_top=False)
+            priority_page.wait_for_timeout(250)
+        return None
+
+    def _fill_subform_row(self, priority_page: Any, item: dict[str, Any]) -> str:
+        """Attempt to fill Priority's subform fields (משעה, עד שעה, לקוח, פרויקט, פעילות) by aria-label."""
+        mapping = self.config.status_mapping.get(item["status"], {"mode": "work"})
+        customer = mapping.get("project", self.config.default_project)
+        task = mapping.get("task", self.config.default_task)
+        activity = mapping.get("activity", self.config.default_activity)
+        entry_t = item.get("entry_time") or "08:00"
+        exit_t = item.get("exit_time") or "17:00"
+
+        field_values = [
+            ('input[aria-label*="משעה"]', entry_t),
+            ('input[aria-label*="עד שעה"]', exit_t),
+            ('input[aria-label*="לקוח"]', customer),
+            ('input[aria-label*="פרויקט"]', task),
+            ('input[aria-label*="פעילות"]', activity),
+        ]
+        filled: list[str] = []
+        for scope in self._iter_scopes(priority_page):
+            for selector, val in field_values:
+                try:
+                    inp = scope.locator(selector).last
+                    if inp.count() > 0 and inp.is_visible(timeout=400):
+                        inp.click(timeout=1000)
+                        inp.fill(val)
+                        inp.press("Tab")
+                        filled.append(f"{selector}={val}")
+                except Exception:
+                    continue
+            if filled:
+                try:
+                    priority_page.keyboard.press("ArrowDown")
+                    priority_page.wait_for_timeout(400)
+                except Exception:
+                    pass
+                return f"Filled: {', '.join(filled)}"
+        return "Selected row (subform inputs not matched by aria-label)"
+
     def run(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Execute (or dry-run) the attendance update in Priority."""
         plan = self._build_plan(records)
@@ -623,28 +693,8 @@ class PriorityAutomator:
                         )
                         continue
 
-                    # Locate the date row across Priority frames (handles both <input value="..."> and text cells)
-                    short_no_zero = "/".join(
-                        str(int(p)) if idx < 2 else p for idx, p in enumerate(item["priority_date"].split("/"))
-                    )
-                    date_locator = None
-                    for _scroll_try in range(4):
-                        for scope in self._iter_scopes(priority_page):
-                            for cand in dict.fromkeys([item["priority_date"], short_no_zero]):
-                                inp_loc = scope.locator(f'input[value="{cand}"]').first
-                                if inp_loc.count() > 0:
-                                    date_locator = inp_loc
-                                    break
-                                txt_loc = scope.get_by_text(cand, exact=False).first
-                                if txt_loc.count() > 0:
-                                    date_locator = txt_loc
-                                    break
-                            if date_locator is not None:
-                                break
-                        if date_locator is not None:
-                            break
-                        self._scroll_grid_dom(priority_page, to_top=False)
-                        priority_page.wait_for_timeout(250)
+                    # Locate the date row across Priority frames (checks live JS .value)
+                    date_locator = self._locate_date_element(priority_page, item["priority_date"])
                     if date_locator is None:
                         results.append(
                             {
@@ -667,14 +717,15 @@ class PriorityAutomator:
                         )
                         continue
 
-                    priority_page.wait_for_timeout(300)
+                    priority_page.wait_for_timeout(400)
+                    fill_note = self._fill_subform_row(priority_page, item)
                     results.append(
                         {
                             "date": item["date"],
-                            "status": "located",
+                            "status": "updated" if fill_note.startswith("Filled:") else "located",
                             "entry_time": item["entry_time"],
                             "exit_time": item["exit_time"],
-                            "note": "Selected row for update (see SKILL.md for full interactive grid navigation)",
+                            "note": fill_note,
                         }
                     )
 
