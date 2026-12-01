@@ -870,40 +870,27 @@ class PriorityAutomator:
         self._dismiss_priority_modal_if_any(priority_page)
 
         for label, val in targets:
-            matched = False
             for scope in self._iter_scopes(priority_page):
                 if self._tag_subform_input_under_header(scope, label):
                     try:
                         loc = scope.locator(f'[data-pri-subcol="{label}"]').first
                         loc.click(timeout=1500)
-                        priority_page.wait_for_timeout(150)
-                        priority_page.keyboard.press("Control+A")
-                        priority_page.keyboard.press("Backspace")
-                        priority_page.keyboard.type(val, delay=30)
-                        # If time mask rejected colon format and stayed 00:00, type digits-only (e.g. 0800)
+                        priority_page.wait_for_timeout(200)
                         if ":" in val:
+                            # Priority time mask accepts 4 digits (e.g. 0800) cleanly
+                            priority_page.keyboard.press("Control+A")
+                            priority_page.keyboard.type(val.replace(":", ""), delay=35)
                             cur_val = (loc.input_value(timeout=400) or "").strip()
                             if cur_val in {"", "00:00", "0:00", "__:__"}:
-                                priority_page.keyboard.press("Control+A")
-                                priority_page.keyboard.type(val.replace(":", ""), delay=30)
+                                loc.fill(val)
+                        else:
+                            loc.fill(val)
                         priority_page.keyboard.press("Tab")
-                        priority_page.wait_for_timeout(260)
+                        priority_page.wait_for_timeout(280)
                         filled_map[label] = val
-                        matched = True
                         break
                     except Exception:
                         continue
-            # If 'עד שעה' is scrolled off-screen horizontally, Tab from 'משעה' lands directly on 'עד שעה'!
-            if not matched and label == "עד שעה" and "משעה" in filled_map:
-                try:
-                    priority_page.keyboard.press("Control+A")
-                    priority_page.keyboard.press("Backspace")
-                    priority_page.keyboard.type(val, delay=30)
-                    priority_page.keyboard.press("Tab")
-                    priority_page.wait_for_timeout(260)
-                    filled_map[label] = val
-                except Exception:
-                    pass
 
         # Guard against Business Rule 5412: NEVER press ArrowDown to save unless BOTH משעה and עד שעה were filled!
         if "משעה" in filled_map and "עד שעה" in filled_map:
