@@ -302,7 +302,7 @@ class PriorityAutomator:
         }
 
     def _scroll_grid_dom(self, priority_page: Any, *, to_top: bool = False) -> None:
-        """Scroll Priority's scrollable containers via DOM JS + WheelEvent without switching Chrome tabs."""
+        """Scroll Priority's scrollable containers via DOM JS + scroll/wheel events without switching Chrome tabs."""
         js = (
             """(toTop) => {
                 document.querySelectorAll('*').forEach(el => {
@@ -312,11 +312,12 @@ class PriorityAutomator:
                         } else {
                             el.scrollTop = Math.min(el.scrollHeight, el.scrollTop + Math.max(250, el.clientHeight * 0.75));
                         }
+                        el.dispatchEvent(new Event('scroll', { bubbles: true }));
                     }
                 });
                 const grid = document.querySelector('[role="grid"], table, tbody');
                 if (grid) {
-                    grid.dispatchEvent(new WheelEvent('wheel', { deltaY: toTop ? -2000 : 450, bubbles: true, cancelable: true }));
+                    grid.dispatchEvent(new WheelEvent('wheel', { deltaY: toTop ? -2000 : 500, bubbles: true, cancelable: true }));
                 }
                 if (toTop) {
                     window.scrollTo(0, 0);
@@ -328,6 +329,12 @@ class PriorityAutomator:
         for scope in self._iter_scopes(priority_page):
             try:
                 scope.evaluate(js, to_top)
+                if not to_top:
+                    # Also ask Playwright to scroll the last visible grid row into view (triggers virtualized grids)
+                    rows = scope.locator('tr, [role="row"]')
+                    cnt = rows.count()
+                    if cnt > 0:
+                        rows.nth(cnt - 1).scroll_into_view_if_needed(timeout=500)
             except Exception:
                 continue
 
@@ -338,10 +345,25 @@ class PriorityAutomator:
 
     def _classify_row_text(self, row_text: str) -> dict[str, Any]:
         normalized = " ".join(row_text.split())
+        cols = [c.strip() for c in normalized.split("|")]
+        # Exact Priority 'דווח שעות לפרוייקט' grid format:
+        # [0]=date | [1]=emp_id | [2]=name | [3]=day | [4]=total_hours | [5]=standard_hours (e.g. 008:54) | [6]=diff | [7]=first_in | [8]=last_out | ...
+        if len(cols) >= 9 and ":" in cols[4] and ":" in cols[5]:
+            zero_vals = {"000:00", "00:00", "0:00", ""}
+            has_reported = (
+                cols[4] not in zero_vals
+                or cols[7] not in zero_vals
+                or cols[8] not in zero_vals
+            )
+            return {
+                "status": "already_updated" if has_reported else "needs_update",
+                "row_text": normalized,
+            }
+
         has_nonzero_hours = bool(
             any(tok in normalized for tok in ("10600642", "10600168", "P2400960", "P1600592", "דיווח שעות", "_חופשה"))
             or any(
-                part not in {"00:00", "000:00", "0:00"}
+                part not in {"00:00", "000:00", "0:00", "008:54"}
                 and len(part) in {4, 5, 6}
                 and ":" in part
                 and part.replace(":", "").isdigit()

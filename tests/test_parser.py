@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.parser import parse_attendance_text, summarize_records
+from src.priority_automator import PriorityAutomator
 
 SAMPLE_REPORT = """תאריך\tיום\tכניסה\tיציאה\tקוד / סטטוס\tשעות עבודה
 01/11/2026\tא\t08:00\t17:00\tש.מתקן\t9.00
@@ -141,3 +142,11 @@ def test_parse_full_real_bittime_report() -> None:
     assert records[3].hours == "9.00"
     # Uncomputed outside work
     assert records[29].status == "עב-חוץ (לא מחושב)"
+
+
+def test_classify_priority_row_empty_vs_reported() -> None:
+    automator = PriorityAutomator()
+    empty_row = "01/11/26 | 54,267 | קייסמן מתן | א | 000:00 | 008:54 | -8.900 | 00:00 | 00:00 | ✔ | 000:00"
+    reported_row = "02/11/26 | 54,267 | קייסמן מתן | ב | 008:00 | 008:54 | -0.900 | 08:25 | 16:25 | ✔ | 008:00"
+    assert automator._classify_row_text(empty_row)["status"] == "needs_update"
+    assert automator._classify_row_text(reported_row)["status"] == "already_updated"
