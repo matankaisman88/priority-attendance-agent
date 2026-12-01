@@ -237,7 +237,7 @@
 
     <div class="rules-banner" id="rulesBanner">
       <strong>כללי בטיחות מחייבים:</strong>
-      1. <strong>לא מוחק רשומה</strong> (עדכון בלבד), למעט "איפוס אמיתי" שנבחר ואושר במפורש (מוחק רק שורות דיווח של ימי העבודה שבדוח). &nbsp;|&nbsp;
+      1. <strong>לא מוחק רשומות</strong> (עדכון בלבד), מלבד "איפוס אמיתי" באישור כפול. &nbsp;|&nbsp;
       2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).
     </div>
 
@@ -270,11 +270,12 @@
         </details>
         <div class="toolbar">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" id="dryRun" checked />
+            <input type="checkbox" id="dryRun" />
             <span id="dryRunLbl">הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)</span>
           </label>
           <button class="secondary" onclick="analyzePriority()" id="analyzeBtn">בדוק סטטוס בפריוריטי</button>
           <button class="primary" onclick="runAutomation()" id="runBtn">הפעל עדכון בפריוריטי</button>
+          <button class="danger" onclick="runTrueReset()" id="resetRealBtn" style="padding:10px 14px;">איפוס אמיתי</button>
         </div>
       </div>
 
@@ -332,7 +333,7 @@
         toggle: "English",
         title: "סוכן דיווח שעות לפריוריטי",
         subtitle: "הדבק את דוח הנוכחות החודשי או העלה קובץ — המערכת תאמת ותעדכן את פריוריטי אוטומטית",
-        rules: "<strong>כללי בטיחות מחייבים:</strong> 1. <strong>לא מוחק רשומה</strong> (עדכון בלבד), למעט \"איפוס אמיתי\" שנבחר ואושר במפורש (מוחק רק שורות דיווח של ימי העבודה שבדוח). &nbsp;|&nbsp; 2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).",
+        rules: "<strong>כללי בטיחות מחייבים:</strong> 1. <strong>לא מוחק רשומות</strong> (עדכון בלבד), מלבד \"איפוס אמיתי\" באישור כפול. &nbsp;|&nbsp; 2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).",
         inputHeading: "1. קלט דוח נוכחות",
         previewHeading: "2. תצוגה מקדימה וסטטוס ביצוע",
         sampleBtn: "טען דוגמה",
@@ -340,6 +341,7 @@
         parseBtn: "נתח ואמת דוח",
         dryRunLbl: "הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)",
         runBtn: "הפעל עדכון בפריוריטי",
+        resetRealBtn: "איפוס אמיתי",
         lTotal: 'סה"כ ימים', lReport: "ימים לדיווח", lSkip: "שישי/שבת (דילוג)", lHours: 'סה"כ שעות',
         actReport: "ידווח", actSkip: "דילוג (סופ\"ש)", actWarn: "חסרות שעות",
         chromeOk: "Chrome מחובר לפריוריטי ✅",
@@ -355,7 +357,7 @@
         toggle: "עברית",
         title: "Priority Attendance Agent",
         subtitle: "Paste your monthly attendance report or upload a file — validate and update Priority automatically",
-        rules: "<strong>Mandatory Safety Rules:</strong> 1. <strong>Never deletes records</strong> (update-only), except a \"true reset\" that was chosen and explicitly confirmed (deletes only the report rows of the work days in the report). &nbsp;|&nbsp; 2. <strong>Fridays & Saturdays are not work days</strong> (auto-skipped).",
+        rules: "<strong>Mandatory Safety Rules:</strong> 1. <strong>Never deletes records</strong> (update-only), except a \"True reset\" with double confirmation. &nbsp;|&nbsp; 2. <strong>Fridays & Saturdays are not work days</strong> (auto-skipped).",
         inputHeading: "1. Attendance Report Input",
         previewHeading: "2. Validation Preview & Execution Log",
         sampleBtn: "Load Sample",
@@ -363,6 +365,7 @@
         parseBtn: "Parse & Validate",
         dryRunLbl: "Dry Run only (no changes in Priority)",
         runBtn: "Run Priority Update",
+        resetRealBtn: "True reset",
         lTotal: "Total Days", lReport: "Days to Report", lSkip: "Weekend Skipped", lHours: "Total Hours",
         actReport: "Report", actSkip: "Skip (Weekend)", actWarn: "Missing Times",
         chromeOk: "Chrome Connected ✅",
@@ -391,6 +394,7 @@
       document.getElementById("parseBtn").textContent = t.parseBtn;
       document.getElementById("dryRunLbl").textContent = t.dryRunLbl;
       document.getElementById("runBtn").textContent = t.runBtn;
+      document.getElementById("resetRealBtn").textContent = t.resetRealBtn;
       document.getElementById("lTotal").textContent = t.lTotal;
       document.getElementById("lReport").textContent = t.lReport;
       document.getElementById("lSkip").textContent = t.lSkip;
@@ -596,7 +600,6 @@
           <div style="display:flex;flex-direction:column;gap:8px;">
             <button id="umOverwrite" class="danger" style="padding:10px 12px;">${he ? "דרוס הכל לפי הדוח" : "Overwrite everything from the report"}</button>
             <button id="umUpdate" class="primary" style="padding:10px 12px;">${he ? "עדכן רק חסרים/שונים" : "Update only missing / different days"}</button>
-            <button id="umReset" class="danger" style="padding:10px 12px;">${he ? "איפוס אמיתי: מחק שורות דיווח (ימים → 00:00)" : "True reset: delete report rows (days → 00:00)"}</button>
             <button id="umCancel" class="secondary" style="padding:10px 12px;">${he ? "ביטול" : "Cancel"}</button>
           </div>`;
         ov.appendChild(box);
@@ -604,31 +607,44 @@
         const done = v => { ov.remove(); resolve(v); };
         box.querySelector("#umOverwrite").onclick = () => done("overwrite");
         box.querySelector("#umUpdate").onclick = () => done("update");
-        box.querySelector("#umReset").onclick = () => {
-          const warn = he
-            ? "איפוס אמיתי ימחק את שורות הדיווח (תת-הטופס) של כל ימי העבודה שבדוח ויחזיר אותם ל-000:00. הפעולה אינה הפיכה. ימי שישי/שבת ושורות אחרות לא ייגעו. להמשיך?"
-            : "A true reset DELETES the report rows (subform) of every work day in the report and returns them to 000:00. This cannot be undone. Fridays/Saturdays and other rows are not touched. Continue?";
-          if (confirm(warn)) done("reset");
-        };
         box.querySelector("#umCancel").onclick = () => done(null);
         ov.addEventListener("click", e => { if (e.target === ov) done(null); });
       });
     }
 
-    async function runAutomation(skipPartialConfirm = false) {
+    // TRUE reset (deletes report rows). Two confirmations; with Dry Run on it only previews the plan.
+    async function runTrueReset() {
+      if (!document.getElementById("reportInput").value.trim()) {
+        showPriorityAlert("warn", lang === "he" ? "הדבק קודם את דוח הנוכחות." : "Paste the attendance report first.");
+        return;
+      }
+      const he = lang === "he";
+      if (!document.getElementById("dryRun").checked) {
+        const first = he
+          ? "איפוס אמיתי ימחק את שורות הדיווח (תת-הטופס) של כל ימי העבודה שבדוח ויחזיר אותם ל-000:00. ימי שישי/שבת ושורות אחרות לא ייגעו. להמשיך?"
+          : "A true reset DELETES the report rows (subform) of every work day in the report and returns them to 000:00. Fridays/Saturdays and other rows are not touched. Continue?";
+        if (!confirm(first)) return;
+        const second = he
+          ? "אישור אחרון: הפעולה אינה הפיכה והמידע שיימחק לא ישוחזר. למחוק עכשיו?"
+          : "Final confirmation: this cannot be undone and the deleted data cannot be restored. Delete now?";
+        if (!confirm(second)) return;
+      }
+      await runAutomation(true, true);
+    }
+
+    async function runAutomation(skipPartialConfirm = false, trueReset = false) {
       const text = document.getElementById("reportInput").value;
       const cdp_url = document.getElementById("cdpUrl").value;
       const priority_url = document.getElementById("priorityUrl").value;
       const dry_run = document.getElementById("dryRun").checked;
       let overwrite = false;
-      let reset = false;
-      if (!dry_run) {
+      const reset = trueReset && !dry_run;
+      if (!dry_run && !trueReset) {
         // Live run: ask whether to overwrite every day or only fix what is missing / different.
         const mode = await askUpdateMode();
         if (!mode) return;
         overwrite = mode === "overwrite";
-        reset = mode === "reset";
-        if (overwrite || reset) skipPartialConfirm = true;
+        if (overwrite) skipPartialConfirm = true;
       }
       if (!dry_run && !skipPartialConfirm && lastAnalysis && lastAnalysis.overall_status === "partially_updated") {
         const msg = lang === "he"
