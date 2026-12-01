@@ -130,7 +130,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, _check_chrome_cdp())
             return
 
-        if self.path.startswith("/api/debug-grid"):
+        if self.path.startswith("/api/debug-grid") and os.environ.get("AGENT_DEV_RELOAD") == "1":  # dev diagnostics only
             from urllib.parse import parse_qs, urlparse
 
             qs = parse_qs(urlparse(self.path).query)
