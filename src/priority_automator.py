@@ -536,18 +536,23 @@ class PriorityAutomator:
                                 const r = el.getBoundingClientRect();
                                 return r.width > 0 && r.height > 0;
                             };
-                            const inputs = Array.from(document.querySelectorAll('input, textarea, select')).map(el => ({
-                                tag: el.tagName,
-                                type: el.type || '',
-                                name: el.name || '',
-                                id: el.id || '',
-                                aria: el.getAttribute('aria-label') || '',
-                                placeholder: el.getAttribute('placeholder') || '',
-                                title: el.getAttribute('title') || '',
-                                cls: (el.className || '').toString().slice(0, 60),
-                                val: (el.value || '').slice(0, 40),
-                                visible: vis(el),
-                            })).filter(x => x.visible);
+                            const inputs = Array.from(document.querySelectorAll('input, textarea, select')).map(el => {
+                                const r = el.getBoundingClientRect();
+                                return {
+                                    tag: el.tagName,
+                                    type: el.type || '',
+                                    name: el.name || '',
+                                    id: el.id || '',
+                                    aria: el.getAttribute('aria-label') || '',
+                                    placeholder: el.getAttribute('placeholder') || '',
+                                    title: el.getAttribute('title') || '',
+                                    cls: (el.className || '').toString().slice(0, 60),
+                                    val: (el.value || '').slice(0, 40),
+                                    readOnly: !!el.readOnly,
+                                    rect: { top: Math.round(r.top), left: Math.round(r.left), bottom: Math.round(r.bottom), right: Math.round(r.right) },
+                                    visible: r.width > 0 && r.height > 0,
+                                };
+                            }).filter(x => x.visible);
 
                             const clickables = Array.from(document.querySelectorAll('button, [role="tab"], [role="button"], a, .subform, [class*="subform"], [class*="tab"]'))
                                 .filter(vis)
@@ -566,11 +571,29 @@ class PriorityAutomator:
                                 .map(el => (el.innerText || '').trim())
                                 .filter(t => t && t.length < 35);
 
+                            const subformHeaderRects = [];
+                            const targetLabels = ['משעה', 'עד שעה', 'לקוח', 'פרויקט', 'פרוייקט', 'פעילות'];
+                            for (const el of document.querySelectorAll('th, [role="columnheader"], [class*="header"], [class*="col"], div, span, td, label')) {
+                                const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                                if (targetLabels.includes(txt)) {
+                                    const r = el.getBoundingClientRect();
+                                    if (r.width > 0 && r.height > 0) {
+                                        subformHeaderRects.push({
+                                            label: txt,
+                                            tag: el.tagName,
+                                            children: el.children.length,
+                                            rect: { top: Math.round(r.top), left: Math.round(r.left), bottom: Math.round(r.bottom), right: Math.round(r.right) }
+                                        });
+                                    }
+                                }
+                            }
+
                             return {
                                 url: location.href,
                                 inputs: inputs.slice(0, 300),
                                 clickables: clickables.slice(0, 80),
                                 headers: Array.from(new Set(headers)).slice(0, 50),
+                                subformHeaderRects: subformHeaderRects.slice(0, 30),
                             };
                         }"""
                     )
@@ -760,7 +783,7 @@ class PriorityAutomator:
                             let bestRect = null;
                             let bestArea = 1e12;
                             for (const el of els) {
-                                const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+                                const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim();
                                 const matches = (txt === lbl) || (lbl === 'פרויקט' && txt === 'פרוייקט');
                                 if (!matches) continue;
                                 const r = vis(el);
@@ -781,13 +804,14 @@ class PriorityAutomator:
                         const headerRect = findHeaderRect(label, anchorRect.top);
                         if (!headerRect) return false;
 
-                        // Match ALL editable Priority inputs in the subform rows below anchorRect.top
+                        // Match Priority subform inputs below anchorRect.top
+                        // Note: Priority marks inactive grid cells readOnly=true until clicked, so do NOT filter !inp.readOnly!
                         const candidates = Array.from(
                             document.querySelectorAll('input[class*="pri"], div.SubForm input, table input')
                         )
-                            .filter(inp => inp.id !== 'esquery' && !inp.readOnly && !inp.className.includes('priReadonlyFieldStyle'))
+                            .filter(inp => inp.id !== 'esquery' && !inp.className.includes('priReadonlyFieldStyle'))
                             .map(inp => ({ inp, r: vis(inp) }))
-                            .filter(x => x.r && x.r.top >= anchorRect.top + 8 && x.r.top <= anchorRect.bottom + 180);
+                            .filter(x => x.r && x.r.left >= 0 && x.r.top >= anchorRect.bottom - 2 && x.r.top <= anchorRect.bottom + 180);
 
                         if (!candidates.length) return false;
 
@@ -846,12 +870,13 @@ class PriorityAutomator:
         self._dismiss_priority_modal_if_any(priority_page)
 
         for label, val in targets:
+            matched = False
             for scope in self._iter_scopes(priority_page):
                 if self._tag_subform_input_under_header(scope, label):
                     try:
                         loc = scope.locator(f'[data-pri-subcol="{label}"]').first
                         loc.click(timeout=1500)
-                        priority_page.wait_for_timeout(120)
+                        priority_page.wait_for_timeout(150)
                         priority_page.keyboard.press("Control+A")
                         priority_page.keyboard.press("Backspace")
                         priority_page.keyboard.type(val, delay=30)
@@ -864,9 +889,21 @@ class PriorityAutomator:
                         priority_page.keyboard.press("Tab")
                         priority_page.wait_for_timeout(260)
                         filled_map[label] = val
+                        matched = True
                         break
                     except Exception:
                         continue
+            # If 'עד שעה' is scrolled off-screen horizontally, Tab from 'משעה' lands directly on 'עד שעה'!
+            if not matched and label == "עד שעה" and "משעה" in filled_map:
+                try:
+                    priority_page.keyboard.press("Control+A")
+                    priority_page.keyboard.press("Backspace")
+                    priority_page.keyboard.type(val, delay=30)
+                    priority_page.keyboard.press("Tab")
+                    priority_page.wait_for_timeout(260)
+                    filled_map[label] = val
+                except Exception:
+                    pass
 
         # Guard against Business Rule 5412: NEVER press ArrowDown to save unless BOTH משעה and עד שעה were filled!
         if "משעה" in filled_map and "עד שעה" in filled_map:
