@@ -754,38 +754,40 @@ class PriorityAutomator:
                         const esq = document.getElementById('esquery');
                         if (esq && esq.value === '10600642') esq.value = '';
 
-                        // Find the 'משעה' header to anchor the subform header band Y position
-                        const allEls = Array.from(document.querySelectorAll('th, div, span, td, label'));
-                        let anchorRect = null;
-                        for (const el of allEls) {
-                            if (el.children.length === 0 && (el.innerText || '').trim() === 'משעה') {
+                        // Helper to find the smallest visible element matching a header label
+                        const findHeaderRect = (lbl, nearTop = null) => {
+                            const els = Array.from(document.querySelectorAll('th, [role="columnheader"], [class*="header"], [class*="col"], div, span, td, label'));
+                            let bestRect = null;
+                            let bestArea = 1e12;
+                            for (const el of els) {
+                                const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+                                const matches = (txt === lbl) || (lbl === 'פרויקט' && txt === 'פרוייקט');
+                                if (!matches) continue;
                                 const r = vis(el);
-                                if (r) { anchorRect = r; break; }
-                            }
-                        }
-                        if (!anchorRect) return false;
-
-                        // Find the specific target header on the same horizontal band as 'משעה'
-                        let headerRect = null;
-                        for (const el of allEls) {
-                            const txt = (el.innerText || '').trim();
-                            if (el.children.length === 0 && (txt === label || (label === 'פרויקט' && txt === 'פרוייקט'))) {
-                                const r = vis(el);
-                                if (r && Math.abs(r.top - anchorRect.top) < 28) {
-                                    headerRect = r;
-                                    break;
+                                if (!r) continue;
+                                if (nearTop !== null && Math.abs(r.top - nearTop) > 35) continue;
+                                const area = r.width * r.height;
+                                if (area < bestArea) {
+                                    bestArea = area;
+                                    bestRect = r;
                                 }
                             }
-                        }
+                            return bestRect;
+                        };
+
+                        const anchorRect = findHeaderRect('משעה');
+                        if (!anchorRect) return false;
+
+                        const headerRect = findHeaderRect(label, anchorRect.top);
                         if (!headerRect) return false;
 
-                        // Match ALL editable Priority inputs (including time fields like priFieldTimeStyle, not just priFieldStyle!)
+                        // Match ALL editable Priority inputs in the subform rows below anchorRect.top
                         const candidates = Array.from(
                             document.querySelectorAll('input[class*="pri"], div.SubForm input, table input')
                         )
                             .filter(inp => inp.id !== 'esquery' && !inp.readOnly && !inp.className.includes('priReadonlyFieldStyle'))
                             .map(inp => ({ inp, r: vis(inp) }))
-                            .filter(x => x.r && x.r.top >= anchorRect.bottom - 4 && x.r.top <= anchorRect.bottom + 120);
+                            .filter(x => x.r && x.r.top >= anchorRect.top + 8 && x.r.top <= anchorRect.bottom + 180);
 
                         if (!candidates.length) return false;
 
