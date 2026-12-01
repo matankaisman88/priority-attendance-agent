@@ -568,7 +568,7 @@ class PriorityAutomator:
 
                             return {
                                 url: location.href,
-                                inputs: inputs.slice(0, 80),
+                                inputs: inputs.slice(0, 300),
                                 clickables: clickables.slice(0, 80),
                                 headers: Array.from(new Set(headers)).slice(0, 50),
                             };
@@ -728,8 +728,19 @@ class PriorityAutomator:
         except Exception:
             pass
 
+    def _dismiss_priority_modal_if_any(self, priority_page: Any) -> None:
+        """Dismiss an open Priority modal message dialog (e.g. 'אישור' on warning/error popup) if present."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                ok_btn = scope.locator('button[class*="Mess"], [role="dialog"] button').filter(has_text="אישור").first
+                if ok_btn.count() > 0 and ok_btn.is_visible(timeout=250):
+                    ok_btn.click(timeout=1000)
+                    priority_page.wait_for_timeout(300)
+            except Exception:
+                continue
+
     def _tag_subform_input_under_header(self, scope: Any, header_label: str) -> bool:
-        """Tag the first subform row's <input.priFieldStyle> directly below the given column header."""
+        """Tag the first subform row's editable Priority <input> directly below the given column header."""
         try:
             return bool(
                 scope.evaluate(
@@ -768,11 +779,11 @@ class PriorityAutomator:
                         }
                         if (!headerRect) return false;
 
-                        // Find all editable Priority inputs in the subform rows below anchorRect.bottom
+                        // Match ALL editable Priority inputs (including time fields like priFieldTimeStyle, not just priFieldStyle!)
                         const candidates = Array.from(
-                            document.querySelectorAll('input.priFieldStyle, input.priCurrentFieldStyle')
+                            document.querySelectorAll('input[class*="pri"], div.SubForm input, table input')
                         )
-                            .filter(inp => inp.id !== 'esquery' && !inp.className.includes('priReadonlyFieldStyle'))
+                            .filter(inp => inp.id !== 'esquery' && !inp.readOnly && !inp.className.includes('priReadonlyFieldStyle'))
                             .map(inp => ({ inp, r: vis(inp) }))
                             .filter(x => x.r && x.r.top >= anchorRect.bottom - 4 && x.r.top <= anchorRect.bottom + 120);
 
@@ -806,7 +817,7 @@ class PriorityAutomator:
             return False
 
     def _fill_subform_row(self, priority_page: Any, item: dict[str, Any]) -> str:
-        """Fill Priority's subform ('דווח שעות לפרוייקט') by matching priFieldStyle inputs under each column header."""
+        """Fill Priority's subform ('דווח שעות לפרוייקט') by matching editable inputs under each column header."""
         mapping = self.config.status_mapping.get(item["status"], {"mode": "work"})
         customer = mapping.get("project", self.config.default_project)
         task = mapping.get("task", self.config.default_task)
@@ -823,12 +834,14 @@ class PriorityAutomator:
         ]
         filled_map: dict[str, str] = {}
 
-        # Priority Web requires keyboard/focus events on the active tab when editing priFieldStyle inputs
+        # Priority Web requires keyboard/focus events on the active tab when editing subform inputs
         try:
             priority_page.bring_to_front()
             priority_page.wait_for_timeout(150)
         except Exception:
             pass
+
+        self._dismiss_priority_modal_if_any(priority_page)
 
         for label, val in targets:
             for scope in self._iter_scopes(priority_page):
@@ -839,7 +852,13 @@ class PriorityAutomator:
                         priority_page.wait_for_timeout(120)
                         priority_page.keyboard.press("Control+A")
                         priority_page.keyboard.press("Backspace")
-                        priority_page.keyboard.type(val, delay=25)
+                        priority_page.keyboard.type(val, delay=30)
+                        # If time mask rejected colon format and stayed 00:00, type digits-only (e.g. 0800)
+                        if ":" in val:
+                            cur_val = (loc.input_value(timeout=400) or "").strip()
+                            if cur_val in {"", "00:00", "0:00", "__:__"}:
+                                priority_page.keyboard.press("Control+A")
+                                priority_page.keyboard.type(val.replace(":", ""), delay=30)
                         priority_page.keyboard.press("Tab")
                         priority_page.wait_for_timeout(260)
                         filled_map[label] = val
@@ -847,12 +866,20 @@ class PriorityAutomator:
                     except Exception:
                         continue
 
-        if filled_map:
-            # Commit subform row in Priority with ArrowDown (per SKILL.md)
+        # Guard against Business Rule 5412: NEVER press ArrowDown to save unless BOTH משעה and עד שעה were filled!
+        if "משעה" in filled_map and "עד שעה" in filled_map:
             priority_page.keyboard.press("ArrowDown")
             priority_page.wait_for_timeout(900)
+            self._dismiss_priority_modal_if_any(priority_page)
             filled_str = ", ".join(f"{k}={v}" for k, v in filled_map.items())
             return f"Filled: {filled_str}"
+
+        if filled_map:
+            # Revert incomplete row edit with Escape so Rule 5412 is not triggered
+            priority_page.keyboard.press("Escape")
+            priority_page.wait_for_timeout(250)
+            filled_str = ", ".join(f"{k}={v}" for k, v in filled_map.items())
+            return f"Incomplete subform match (reverted to avoid Rule 5412): {filled_str}"
 
         return "Selected row (could not match subform inputs under משעה header)"
 
