@@ -106,10 +106,47 @@ class PriorityAutomator:
                 scopes.append(frame)
         return scopes
 
+    def _extract_scope_grid_data(self, scope: Any) -> dict[str, Any]:
+        """Extract all table/grid rows including <input> values (Priority Web renders cells as inputs)."""
+        try:
+            return scope.evaluate(
+                """() => {
+                    const rows = [];
+                    const seen = new Set();
+                    document.querySelectorAll('tr, [role="row"]').forEach(tr => {
+                        const parts = [];
+                        tr.querySelectorAll('input, textarea, select, td, [role="gridcell"]').forEach(el => {
+                            const tag = el.tagName;
+                            let v = '';
+                            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+                                v = (el.value || '').trim();
+                            } else if (!el.querySelector('input, textarea, select')) {
+                                v = (el.innerText || '').trim();
+                            }
+                            if (v) parts.push(v);
+                        });
+                        const line = parts.join(' | ');
+                        if (line && !seen.has(line)) {
+                            seen.add(line);
+                            rows.push(line);
+                        }
+                    });
+                    const inputs = Array.from(document.querySelectorAll('input'))
+                        .map(i => (i.value || '').trim())
+                        .filter(Boolean);
+                    return { rows, inputs };
+                }"""
+            )
+        except Exception:
+            return {"rows": [], "inputs": []}
+
     def _any_scope_contains(self, priority_page: Any, text: str) -> bool:
         for scope in self._iter_scopes(priority_page):
             try:
                 if scope.get_by_text(text, exact=False).count() > 0:
+                    return True
+                data = self._extract_scope_grid_data(scope)
+                if any(text in r for r in data["rows"]) or any(text in v for v in data["inputs"]):
                     return True
             except Exception:
                 continue
@@ -191,28 +228,43 @@ class PriorityAutomator:
         return self._any_target_date_visible(priority_page, reportable)
 
     def _inspect_row_status(self, priority_page: Any, priority_date: str) -> dict[str, Any]:
-        """Inspect a single date row across all Priority frames to see if it already has hours."""
+        """Inspect a single date row across all Priority frames (including <input> values)."""
         short_no_zero = "/".join(str(int(p)) if idx < 2 else p for idx, p in enumerate(priority_date.split("/")))
+        candidates = list(dict.fromkeys([priority_date, short_no_zero]))
         row_text = ""
         found = False
+
+        # First check extracted grid rows (handles Priority Web <input> cells)
         for scope in self._iter_scopes(priority_page):
-            for candidate in dict.fromkeys([priority_date, short_no_zero]):
-                try:
-                    loc = scope.get_by_text(candidate, exact=False).first
-                    if loc.count() > 0:
-                        found = True
-                        try:
-                            row_text = loc.locator("xpath=ancestor::tr[1]").inner_text(timeout=800)
-                        except Exception:
-                            try:
-                                row_text = loc.locator("xpath=..").inner_text(timeout=800)
-                            except Exception:
-                                row_text = candidate
-                        break
-                except Exception:
-                    continue
+            data = self._extract_scope_grid_data(scope)
+            for row in data["rows"]:
+                if any(c in row for c in candidates):
+                    row_text = row
+                    found = True
+                    break
             if found:
                 break
+
+        # Fallback: text node search
+        if not found:
+            for scope in self._iter_scopes(priority_page):
+                for candidate in candidates:
+                    try:
+                        loc = scope.get_by_text(candidate, exact=False).first
+                        if loc.count() > 0:
+                            found = True
+                            try:
+                                row_text = loc.locator("xpath=ancestor::tr[1]").inner_text(timeout=800)
+                            except Exception:
+                                try:
+                                    row_text = loc.locator("xpath=..").inner_text(timeout=800)
+                                except Exception:
+                                    row_text = candidate
+                            break
+                    except Exception:
+                        continue
+                if found:
+                    break
 
         if not found:
             return {"status": "not_visible", "row_text": ""}
@@ -221,15 +273,12 @@ class PriorityAutomator:
         # Priority shows 000:00 or 00:00 when a day has no reported hours yet
         has_nonzero_hours = bool(
             any(tok in normalized for tok in ("10600642", "10600168", "P2400960", "P1600592", "דיווח שעות", "_חופשה"))
-            or (
-                "000:00" not in normalized
-                and any(
-                    part not in {"00:00", "000:00"}
-                    and len(part) in {4, 5, 6}
-                    and ":" in part
-                    and part.replace(":", "").isdigit()
-                    for part in normalized.split()
-                )
+            or any(
+                part not in {"00:00", "000:00", "0:00"}
+                and len(part) in {4, 5, 6}
+                and ":" in part
+                and part.replace(":", "").isdigit()
+                for part in normalized.replace("|", " ").split()
             )
         )
         return {
