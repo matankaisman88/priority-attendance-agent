@@ -218,6 +218,18 @@
       color: var(--muted);
       font-weight: 600;
     }
+    .priority-alert {
+      display: none;
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+      font-size: 0.92rem;
+      font-weight: 600;
+    }
+    .priority-alert.ok { display: block; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.45); color: #86efac; }
+    .priority-alert.warn { display: block; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; }
+    .priority-alert.info { display: block; background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.45); color: #7dd3fc; }
+    .priority-alert.err { display: block; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
   </style>
 </head>
 <body>
@@ -273,12 +285,14 @@
             <input type="checkbox" id="dryRun" checked />
             <span id="dryRunLbl">הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)</span>
           </label>
+          <button class="secondary" onclick="analyzePriority()" id="analyzeBtn">בדוק סטטוס בפריוריטי</button>
           <button class="primary" onclick="runAutomation()" id="runBtn">הפעל עדכון בפריוריטי</button>
         </div>
       </div>
 
       <div class="card">
         <h2 id="previewHeading">2. תצוגה מקדימה וסטטוס ביצוע</h2>
+        <div id="priorityAlert" class="priority-alert"></div>
         <div class="kpis">
           <div class="kpi"><div class="val" id="kTotal">0</div><div class="lbl" id="lTotal">סה"כ ימים</div></div>
           <div class="kpi"><div class="val" id="kReport">0</div><div class="lbl" id="lReport">ימים לדיווח</div></div>
@@ -328,6 +342,7 @@
         chromeOff: "Chrome לא מחובר ⚠️",
         launchChromeBtn: "פתח / חבר Chrome לפריוריטי",
         shutdownBtn: "סגור שרת",
+        analyzeBtn: "בדוק סטטוס בפריוריטי",
         advSummary: "הגדרות מתקדמות (Chrome CDP / URL)",
         restartConfirm: "Chrome כבר פתוח ללא מצב חיבור (Remote Debugging). לסגור ולפתוח מחדש את Chrome עם חיבור אוטומטי?"
       },
@@ -350,6 +365,7 @@
         chromeOff: "Chrome Not Connected ⚠️",
         launchChromeBtn: "Open / Connect Chrome",
         shutdownBtn: "Stop Server",
+        analyzeBtn: "Check Priority Status",
         advSummary: "Advanced Settings (Chrome CDP / URL)",
         restartConfirm: "Chrome is already running without Remote Debugging. Close and relaunch Chrome with debugging enabled?"
       }
@@ -377,6 +393,7 @@
       document.getElementById("lHours").textContent = t.lHours;
       document.getElementById("launchChromeBtn").textContent = t.launchChromeBtn;
       document.getElementById("shutdownBtn").textContent = t.shutdownBtn;
+      document.getElementById("analyzeBtn").textContent = t.analyzeBtn;
       document.getElementById("advSummary").textContent = t.advSummary;
       checkChromeStatus();
       if (document.getElementById("reportInput").value.trim()) parseReport();
@@ -443,6 +460,71 @@
         </tr>`;
       }).join("");
       document.getElementById("logBox").textContent = `Parsed ${data.summary.total_days} days (${data.summary.reportable_days} reportable, ${data.summary.skipped_weekend_days} weekend skipped).`;
+    }
+
+    function showPriorityAlert(type, message) {
+      const el = document.getElementById("priorityAlert");
+      el.className = `priority-alert ${type}`;
+      el.textContent = message;
+    }
+
+    async function analyzePriority() {
+      const text = document.getElementById("reportInput").value;
+      const cdp_url = document.getElementById("cdpUrl").value;
+      const priority_url = document.getElementById("priorityUrl").value;
+      const logBox = document.getElementById("logBox");
+      const btn = document.getElementById("analyzeBtn");
+      btn.disabled = true;
+      showPriorityAlert("info", lang === "he" ? "בודק את טבלת פריוריטי..." : "Inspecting Priority grid...");
+      try {
+        const res = await fetch("/api/analyze-priority", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, cdp_url, priority_url })
+        });
+        const data = await res.json();
+        if (!res.ok || (data.analysis && data.analysis.mode === "error")) {
+          const msg = data.error || (data.analysis && data.analysis.error) || "Analysis failed";
+          showPriorityAlert("err", msg);
+          logBox.textContent = JSON.stringify(data, null, 2);
+          return;
+        }
+        const a = data.analysis;
+        if (a.overall_status === "already_updated") {
+          showPriorityAlert(
+            "ok",
+            lang === "he"
+              ? `החודש כבר עודכן בפריוריטי! (${a.already_updated} מתוך ${a.total_reportable} ימי עבודה כבר מדווחים)`
+              : `This month is already updated in Priority! (${a.already_updated} of ${a.total_reportable} work days already reported)`
+          );
+        } else if (a.overall_status === "partially_updated") {
+          showPriorityAlert(
+            "warn",
+            lang === "he"
+              ? `החודש מעודכן חלקית בפריוריטי: ${a.already_updated} ימים כבר מעודכנים, ${a.needs_update} ימים ממתינים לעדכון.`
+              : `Partially updated in Priority: ${a.already_updated} days already reported, ${a.needs_update} days pending.`
+          );
+        } else if (a.overall_status === "needs_update") {
+          showPriorityAlert(
+            "info",
+            lang === "he"
+              ? `החודש טרם עודכן בפריוריטי (${a.needs_update} ימים ממתינים לעדכון).`
+              : `Month not updated yet in Priority (${a.needs_update} days pending).`
+          );
+        } else {
+          showPriorityAlert(
+            "warn",
+            lang === "he"
+              ? "התאריכים לא נראו במסך הפתוח בפריוריטי. ודא שמסך 'משטח דווח שעות לפרוייקט' פתוח על החודש המתאים."
+              : "Dates were not visible in the open Priority tab. Open the target month in Priority first."
+          );
+        }
+        logBox.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        showPriorityAlert("err", `Network/Server error: ${err}`);
+      } finally {
+        btn.disabled = false;
+      }
     }
 
     async function runAutomation() {

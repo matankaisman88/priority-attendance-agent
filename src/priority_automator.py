@@ -91,6 +91,129 @@ class PriorityAutomator:
             )
         return plan
 
+    def _find_priority_page(self, browser: Any) -> Any | None:
+        for context in browser.contexts:
+            for page in context.pages:
+                if self.config.priority_url_substring in page.url:
+                    return page
+        return None
+
+    def _inspect_row_status(self, priority_page: Any, priority_date: str) -> dict[str, Any]:
+        """Inspect a single date row in Priority's grid to see if it already has hours."""
+        # Try both DD/MM/YY (e.g. 01/11/26) and D/MM/YY (e.g. 1/11/26)
+        short_no_zero = "/".join(str(int(p)) if idx < 2 else p for idx, p in enumerate(priority_date.split("/")))
+        row_text = ""
+        found = False
+        for candidate in dict.fromkeys([priority_date, short_no_zero]):
+            loc = priority_page.get_by_text(candidate, exact=False).first
+            if loc.count() > 0:
+                found = True
+                try:
+                    # Try reading the parent row container text
+                    row_text = loc.locator("xpath=ancestor::tr[1]").inner_text(timeout=1000)
+                except Exception:
+                    try:
+                        row_text = loc.locator("xpath=..").inner_text(timeout=1000)
+                    except Exception:
+                        row_text = candidate
+                break
+
+        if not found:
+            return {"status": "not_visible", "row_text": ""}
+
+        normalized = " ".join(row_text.split())
+        # Priority shows 000:00 or 00:00 when a day has no reported hours yet
+        has_nonzero_hours = bool(
+            # Any time/duration other than 00:00 or 000:00, or known project/activity markers
+            any(tok in normalized for tok in ("10600642", "10600168", "P2400960", "P1600592", "דיווח שעות", "_חופשה"))
+            or (
+                "000:00" not in normalized
+                and any(
+                    part not in {"00:00", "000:00"}
+                    and len(part) in {4, 5, 6}
+                    and ":" in part
+                    and part.replace(":", "").isdigit()
+                    for part in normalized.split()
+                )
+            )
+        )
+        return {
+            "status": "already_updated" if has_nonzero_hours else "needs_update",
+            "row_text": normalized,
+        }
+
+    def analyze_priority(self, records: list[AttendanceRecord]) -> dict[str, Any]:
+        """Connect to Chrome Priority tab and check whether this month is already updated."""
+        plan = self._build_plan(records)
+        reportable = [p for p in plan if p["action"] == "update_only"]
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            return {"mode": "error", "error": f"Playwright is not installed: {exc}"}
+
+        cdp_endpoint = discover_cdp_url(self.config.cdp_url)
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.connect_over_cdp(cdp_endpoint, timeout=15000)
+                priority_page = self._find_priority_page(browser)
+                if priority_page is None:
+                    return {
+                        "mode": "error",
+                        "cdp_endpoint": cdp_endpoint,
+                        "error": (
+                            f"No open tab matching {self.config.priority_url_substring!r} found in Chrome. "
+                            "Open Priority and log in first."
+                        ),
+                    }
+
+                priority_page.bring_to_front()
+                already_updated = 0
+                needs_update = 0
+                not_visible = 0
+                details: list[dict[str, Any]] = []
+
+                for item in reportable:
+                    info = self._inspect_row_status(priority_page, item["priority_date"])
+                    if info["status"] == "already_updated":
+                        already_updated += 1
+                    elif info["status"] == "needs_update":
+                        needs_update += 1
+                    else:
+                        not_visible += 1
+                    details.append({"date": item["date"], **info})
+
+                total_reportable = len(reportable)
+                visible_count = already_updated + needs_update
+                if visible_count > 0 and needs_update == 0:
+                    overall = "already_updated"
+                elif already_updated > 0 and needs_update > 0:
+                    overall = "partially_updated"
+                elif needs_update > 0:
+                    overall = "needs_update"
+                else:
+                    overall = "not_visible"
+
+                return {
+                    "mode": "analyzed",
+                    "overall_status": overall,
+                    "cdp_endpoint": cdp_endpoint,
+                    "total_reportable": total_reportable,
+                    "already_updated": already_updated,
+                    "needs_update": needs_update,
+                    "not_visible": not_visible,
+                    "details": details,
+                }
+        except Exception as exc:
+            return {
+                "mode": "error",
+                "cdp_endpoint": cdp_endpoint,
+                "error": (
+                    f"Could not connect to Chrome at {cdp_endpoint}. "
+                    "Make sure Chrome is open with Remote Debugging enabled and approved. "
+                    f"(details: {exc})"
+                ),
+            }
+
     def run(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Execute (or dry-run) the attendance update in Priority."""
         plan = self._build_plan(records)
@@ -140,9 +263,22 @@ class PriorityAutomator:
                     }
 
                 priority_page.bring_to_front()
+                already_updated_count = 0
                 for item in plan:
                     if item["action"] == "skip":
                         results.append({"date": item["date"], "status": "skipped", "reason": item["reason"]})
+                        continue
+
+                    row_info = self._inspect_row_status(priority_page, item["priority_date"])
+                    if row_info["status"] == "already_updated":
+                        already_updated_count += 1
+                        results.append(
+                            {
+                                "date": item["date"],
+                                "status": "already_updated",
+                                "note": "Row already has reported hours in Priority; skipped",
+                            }
+                        )
                         continue
 
                     # Locate the date row in Priority's attendance grid (read-only/update-only)

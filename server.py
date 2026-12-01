@@ -159,6 +159,31 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if self.path == "/api/analyze-priority":
+            raw_text = data.get("text", "")
+            cdp_url = str(data.get("cdp_url", "http://localhost:9222")).strip()
+            priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()
+            try:
+                records = parse_attendance_text(raw_text)
+                summary = summarize_records(records)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            config = AutomatorConfig(
+                cdp_url=cdp_url,
+                priority_url_substring=priority_url,
+                dry_run=True,
+            )
+            automator = PriorityAutomator(config)
+            try:
+                analysis = automator.analyze_priority(records)
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Priority analysis failed: {exc}"})
+                return
+            self._send_json(HTTPStatus.OK, {"summary": summary, "analysis": analysis})
+            return
+
         if self.path == "/api/launch-chrome":
             priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()
             restart = bool(data.get("restart", False))
