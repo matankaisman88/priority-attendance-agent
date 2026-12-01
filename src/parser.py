@@ -26,6 +26,7 @@ STATUS_ALIASES: dict[str, str] = {
     "ש.מתקן": "ש.מתקן",
     "עב-חוץ": "עב-חוץ",
     "עב-חוץ (לא מחושב)": "עב-חוץ (לא מחושב)",
+    "עב-חוץ לא מחושב": "עב-חוץ (לא מחושב)",
     "חופש.ח": "חופש.ח",
     "חופש": "חופש",
     "מחלה": "מחלה",
@@ -119,17 +120,32 @@ def _is_header_or_separator(cells: list[str]) -> bool:
     return False
 
 
+HOURS_TOKEN_RE = re.compile(r"^(\d+(?:\.\d+)?\*?|[—\-–])$")
+
+
 def _split_single_space_date_row(line: str) -> list[str]:
     """Fallback splitter for PDF/web-pasted BIT-TIME rows separated by single spaces."""
     parts = line.split()
-    if len(parts) < 5 or not DATE_RE.match(parts[0]):
+    if not parts or not DATE_RE.match(parts[0]):
         return parts
-    # Last token may be hours (e.g. "9.00", "9.00*", "—")
-    last = parts[-1]
-    if re.fullmatch(r"(\d+(?:\.\d+)?\*?|[—\-–])", last) and len(parts) >= 6:
-        status = " ".join(parts[4:-1])
-        return [parts[0], parts[1], parts[2], parts[3], status, last]
-    return [parts[0], parts[1], parts[2], parts[3], " ".join(parts[4:])]
+
+    # Weekend/non-work rows like "6/11/26 ו פנוי" or "7/11/26 שבת שבת/חג"
+    if len(parts) >= 2 and parts[1] in WEEKEND_DAYS:
+        status = " ".join(parts[2:]) if len(parts) >= 3 else "פנוי"
+        return [parts[0], parts[1], "", "", status]
+
+    if len(parts) < 5:
+        return parts
+
+    # Workday row: date, day, entry, exit, [optional status...], [optional 1-2 hours columns]
+    rest = parts[4:]
+    hours_tokens: list[str] = []
+    while rest and HOURS_TOKEN_RE.match(rest[-1]):
+        hours_tokens.insert(0, rest.pop())
+
+    status = " ".join(rest).strip() or "רגיל"
+    hours = hours_tokens[0] if hours_tokens else ""
+    return [parts[0], parts[1], parts[2], parts[3], status, hours]
 
 
 def parse_attendance_text(raw_text: str) -> list[AttendanceRecord]:
@@ -149,9 +165,21 @@ def parse_attendance_text(raw_text: str) -> list[AttendanceRecord]:
         if _is_header_or_separator(cells):
             continue
 
+        # Handle wrapped BIT-TIME hours line (e.g. "9.00 9.00" on the line after "עב-חוץ")
+        tokens = stripped.split()
+        if (
+            records
+            and records[-1].action == "report"
+            and records[-1].hours is None
+            and 1 <= len(tokens) <= 2
+            and all(re.fullmatch(r"\d+(?:\.\d+)?\*?", t) for t in tokens)
+        ):
+            records[-1].hours = tokens[0].rstrip("*")
+            continue
+
         # Skip report titles, page headers, employee metadata, and summary footers
         # (lines that do not begin with a calendar date).
-        first_token = stripped.split()[0]
+        first_token = tokens[0]
         if not DATE_RE.match(cells[0].strip()) and not DATE_RE.match(first_token):
             continue
 
