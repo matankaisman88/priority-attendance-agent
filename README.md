@@ -8,7 +8,7 @@ Automated attendance reporting agent for **Priority ERP**. Accepts a monthly emp
 
 ## Mandatory Safety Rules
 
-1. **Never Delete Without Explicit Approval:** By default, the agent is update-only. Deletion is allowed only in a "true reset" that the user chose and explicitly confirmed, and it deletes only the report rows (subform) of the work days in the report, never Fridays/Saturdays and never parent day records.
+1. **Never Delete Without Explicit Approval:** By default, the agent is update-only. Deletion is allowed only in the "Delete reports" action that the user chose and explicitly confirmed, and it deletes only the report rows (subform) of the work days in the report, never Fridays/Saturdays and never parent day records.
 2. **Weekends Are Never Work Days:** Fridays (`ו`) and Saturdays (`שבת`), as well as `פנוי` and `שבת/חג` statuses, are automatically skipped and never reported as work hours.
 3. **Dry-Run by Default:** Both the Web UI and CLI default to `dry_run=True` so you can preview every planned change before touching Priority.
 

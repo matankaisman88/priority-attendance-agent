@@ -237,7 +237,7 @@
 
     <div class="rules-banner" id="rulesBanner">
       <strong>כללי בטיחות מחייבים:</strong>
-      1. <strong>לא מוחק רשומות</strong> (עדכון בלבד), מלבד "איפוס אמיתי" באישור כפול. &nbsp;|&nbsp;
+      1. <strong>לא מוחק רשומות</strong> (עדכון בלבד), מלבד "מחק דיווחים" באישור כפול. &nbsp;|&nbsp;
       2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).
     </div>
 
@@ -275,7 +275,7 @@
           </label>
           <button class="secondary" onclick="analyzePriority()" id="analyzeBtn">בדוק סטטוס בפריוריטי</button>
           <button class="primary" onclick="runAutomation()" id="runBtn">הפעל עדכון בפריוריטי</button>
-          <button class="danger" onclick="runTrueReset()" id="resetRealBtn" style="padding:10px 14px;">איפוס אמיתי</button>
+          <button class="danger" onclick="runTrueReset()" id="resetRealBtn" style="padding:10px 14px;">מחק דיווחים</button>
         </div>
       </div>
 
@@ -333,7 +333,7 @@
         toggle: "English",
         title: "סוכן דיווח שעות לפריוריטי",
         subtitle: "הדבק את דוח הנוכחות החודשי או העלה קובץ — המערכת תאמת ותעדכן את פריוריטי אוטומטית",
-        rules: "<strong>כללי בטיחות מחייבים:</strong> 1. <strong>לא מוחק רשומות</strong> (עדכון בלבד), מלבד \"איפוס אמיתי\" באישור כפול. &nbsp;|&nbsp; 2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).",
+        rules: "<strong>כללי בטיחות מחייבים:</strong> 1. <strong>לא מוחק רשומות</strong> (עדכון בלבד), מלבד \"מחק דיווחים\" באישור כפול. &nbsp;|&nbsp; 2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).",
         inputHeading: "1. קלט דוח נוכחות",
         previewHeading: "2. תצוגה מקדימה וסטטוס ביצוע",
         sampleBtn: "טען דוגמה",
@@ -341,7 +341,7 @@
         parseBtn: "נתח ואמת דוח",
         dryRunLbl: "הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)",
         runBtn: "הפעל עדכון בפריוריטי",
-        resetRealBtn: "איפוס אמיתי",
+        resetRealBtn: "מחק דיווחים",
         lTotal: 'סה"כ ימים', lReport: "ימים לדיווח", lSkip: "שישי/שבת (דילוג)", lHours: 'סה"כ שעות',
         actReport: "ידווח", actSkip: "דילוג (סופ\"ש)", actWarn: "חסרות שעות",
         chromeOk: "Chrome מחובר לפריוריטי ✅",
@@ -357,7 +357,7 @@
         toggle: "עברית",
         title: "Priority Attendance Agent",
         subtitle: "Paste your monthly attendance report or upload a file — validate and update Priority automatically",
-        rules: "<strong>Mandatory Safety Rules:</strong> 1. <strong>Never deletes records</strong> (update-only), except a \"True reset\" with double confirmation. &nbsp;|&nbsp; 2. <strong>Fridays & Saturdays are not work days</strong> (auto-skipped).",
+        rules: "<strong>Mandatory Safety Rules:</strong> 1. <strong>Never deletes records</strong> (update-only), except \"Delete reports\" with double confirmation. &nbsp;|&nbsp; 2. <strong>Fridays & Saturdays are not work days</strong> (auto-skipped).",
         inputHeading: "1. Attendance Report Input",
         previewHeading: "2. Validation Preview & Execution Log",
         sampleBtn: "Load Sample",
@@ -365,7 +365,7 @@
         parseBtn: "Parse & Validate",
         dryRunLbl: "Dry Run only (no changes in Priority)",
         runBtn: "Run Priority Update",
-        resetRealBtn: "True reset",
+        resetRealBtn: "Delete reports",
         lTotal: "Total Days", lReport: "Days to Report", lSkip: "Weekend Skipped", lHours: "Total Hours",
         actReport: "Report", actSkip: "Skip (Weekend)", actWarn: "Missing Times",
         chromeOk: "Chrome Connected ✅",
@@ -612,7 +612,7 @@
       });
     }
 
-    // TRUE reset (deletes report rows). Two confirmations; with Dry Run on it only previews the plan.
+    // "Delete reports" (deletes the report rows of the work days). Two confirmations; with Dry Run on it only previews the plan.
     async function runTrueReset() {
       if (!document.getElementById("reportInput").value.trim()) {
         showPriorityAlert("warn", lang === "he" ? "הדבק קודם את דוח הנוכחות." : "Paste the attendance report first.");
@@ -621,8 +621,8 @@
       const he = lang === "he";
       if (!document.getElementById("dryRun").checked) {
         const first = he
-          ? "איפוס אמיתי ימחק את שורות הדיווח (תת-הטופס) של כל ימי העבודה שבדוח ויחזיר אותם ל-000:00. ימי שישי/שבת ושורות אחרות לא ייגעו. להמשיך?"
-          : "A true reset DELETES the report rows (subform) of every work day in the report and returns them to 000:00. Fridays/Saturdays and other rows are not touched. Continue?";
+          ? "מחיקת דיווחים תמחק את שורות הדיווח (תת-הטופס) של כל ימי העבודה שבדוח ויחזיר אותם ל-000:00. ימי שישי/שבת ושורות אחרות לא ייגעו. להמשיך?"
+          : "Delete reports DELETES the report rows (subform) of every work day in the report and returns them to 000:00. Fridays/Saturdays and other rows are not touched. Continue?";
         if (!confirm(first)) return;
         const second = he
           ? "אישור אחרון: הפעולה אינה הפיכה והמידע שיימחק לא ישוחזר. למחוק עכשיו?"

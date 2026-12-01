@@ -189,7 +189,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             raw_text = data.get("text", "")
             dry_run = bool(data.get("dry_run", True))
             overwrite_all = bool(data.get("overwrite", False))
-            # TRUE reset deletes report rows: needs BOTH flags (the UI asks the user twice).
+            # "Delete reports" deletes report rows: needs BOTH flags (the UI asks the user twice).
             reset_zero = bool(data.get("reset", False)) and bool(data.get("approve_delete", False))
             cdp_url = str(data.get("cdp_url", "http://localhost:9222")).strip()
             priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()

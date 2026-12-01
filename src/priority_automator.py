@@ -1,7 +1,7 @@
 """Automated Priority ERP attendance updater via Chrome DevTools Protocol (CDP).
 
 Safety invariants enforced by this module:
-1. Update-only: records are never deleted, EXCEPT in a "true reset" that the user chose and explicitly
+1. Update-only: records are never deleted, EXCEPT the "Delete reports" action that the user chose and explicitly
    confirmed (config.user_approved_delete): it deletes only the report (subform) rows of the report's work days.
 2. NEVER report Fridays or Saturdays (records with action != 'report' are skipped).
 """
@@ -41,7 +41,7 @@ class AutomatorConfig:
     priority_url_substring: str = "https://priority.aman.co.il"
     dry_run: bool = True
     debug_dir: str | None = None  # developer diagnostics: save a screenshot per step into this folder
-    reset_zero: bool = False  # TRUE reset: delete the report rows of the report's work days (needs user_approved_delete)
+    reset_zero: bool = False  # "Delete reports": delete the report rows of the report's work days (needs user_approved_delete)
     overwrite_all: bool = False  # Reset mode: rewrite EVERY reportable day from the report, even if it already matches
     user_approved_delete: bool = False  # Deletion is forbidden unless explicitly approved by the user
     # Default Priority subform values (verified against user's Priority instance)
@@ -124,12 +124,12 @@ _SHARED_CDP_SESSION = _PersistentCDPSession()
 class PriorityAutomator:
     """Connects to an active Chrome session via CDP and updates Priority attendance."""
 
-    DELETE_ALLOWED = False  # Hard safety invariant: never delete, unless the user approved a TRUE reset (see delete_allowed).
+    DELETE_ALLOWED = False  # Hard safety invariant: never delete, unless the user approved "Delete reports" (see delete_allowed).
 
     def __init__(self, config: AutomatorConfig | None = None) -> None:
         self.config = config or AutomatorConfig()
         self.wedged = False  # Priority screen stuck on a re-appearing error dialog
-        # Deletion is possible ONLY for an explicitly chosen and approved true reset.
+        # Deletion is possible ONLY for an explicitly chosen and approved "Delete reports".
         self.delete_allowed = bool(self.DELETE_ALLOWED or (self.config.reset_zero and self.config.user_approved_delete))
         self.trace: list[str] = []  # human-readable log of what the automation did (returned to the UI)
 
@@ -1616,9 +1616,9 @@ class PriorityAutomator:
         return None
 
     def _reset_day(self, priority_page: Any, item: dict[str, Any]) -> dict[str, Any]:
-        """TRUE RESET of one day: delete the day's report rows in the subform until the day is back to 000:00.
+        """DELETE REPORTS for one day: delete the day's report rows in the subform until the day is back to 000:00.
 
-        Only runs when the user chose the true reset AND approved deletion (delete_allowed). It deletes subform
+        Only runs when the user chose "Delete reports" AND approved deletion (delete_allowed). It deletes subform
         rows only, never the parent day record, and only for work days of the report."""
         base = {"date": item["date"]}
         if not self.delete_allowed:

@@ -3,7 +3,7 @@
 Parses Hebrew attendance tables (tab/pipe/multi-space separated or CSV) into
 structured day records while enforcing Priority business rules:
 - Fridays ('ו') and Saturdays ('שבת') are NEVER reported as work days.
-- Existing records are NOT deleted (update-only), except in an explicitly confirmed "true reset".
+- Existing records are NOT deleted (update-only), except in an explicitly confirmed "Delete reports" action.
 """
 
 from __future__ import annotations
