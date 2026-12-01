@@ -316,7 +316,7 @@
           </table>
         </div>
         <div class="log-box" id="logBox">מוכן לניתוח דוח נוכחות...</div>
-        <div id="priorityLiveWrap" style="display:none;margin-top:14px;">
+        <div id="priorityLiveWrap" style="margin-top:14px;">
           <h3 id="priorityLiveHeading" style="margin:0 0 8px;font-size:1rem;color:var(--accent);">תצוגת פריוריטי חיה (שקיפות מול המערכת)</h3>
           <div class="table-wrap" style="max-height:240px;">
             <table>
@@ -327,7 +327,9 @@
                   <th id="thLiveRow">נתונים חיים מפריוריטי</th>
                 </tr>
               </thead>
-              <tbody id="priorityLiveBody"></tbody>
+              <tbody id="priorityLiveBody">
+                <tr><td colspan="3" style="color:var(--muted);text-align:center;">לחץ "בדוק סטטוס בפריוריטי" או "הפעל עדכון" כדי לראות כאן את השורות החיות מפריוריטי</td></tr>
+              </tbody>
             </table>
           </div>
         </div>
@@ -606,6 +608,9 @@
         const rawText = await res.text();
         try {
           const data = JSON.parse(rawText);
+          if (data.execution && data.execution.details) {
+            renderPriorityLiveView(data.execution.details);
+          }
           logBox.textContent = JSON.stringify(data, null, 2);
         } catch {
           logBox.textContent = `HTTP ${res.status}: ${rawText}`;

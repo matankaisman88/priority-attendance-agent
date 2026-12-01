@@ -335,6 +335,53 @@ class PriorityAutomator:
         self._scroll_grid_dom(priority_page, to_top=True)
         priority_page.wait_for_timeout(250)
 
+    def _classify_row_text(self, row_text: str) -> dict[str, Any]:
+        normalized = " ".join(row_text.split())
+        has_nonzero_hours = bool(
+            any(tok in normalized for tok in ("10600642", "10600168", "P2400960", "P1600592", "דיווח שעות", "_חופשה"))
+            or any(
+                part not in {"00:00", "000:00", "0:00"}
+                and len(part) in {4, 5, 6}
+                and ":" in part
+                and part.replace(":", "").isdigit()
+                for part in normalized.replace("|", " ").split()
+            )
+        )
+        return {
+            "status": "already_updated" if has_nonzero_hours else "needs_update",
+            "row_text": normalized,
+        }
+
+    def _scan_all_month_rows(self, priority_page: Any, reportable: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Scan the Priority month grid once per scroll step (fast, background-safe)."""
+        self._scroll_grid_to_top(priority_page)
+        row_cache: dict[str, dict[str, Any]] = {}
+        for step in range(8):
+            all_rows: list[str] = []
+            for scope in self._iter_scopes(priority_page):
+                data = self._extract_scope_grid_data(scope)
+                all_rows.extend(data["rows"])
+
+            for item in reportable:
+                d = item["date"]
+                if d in row_cache and row_cache[d]["status"] != "not_visible":
+                    continue
+                pdate = item["priority_date"]
+                short_no_zero = "/".join(str(int(p)) if idx < 2 else p for idx, p in enumerate(pdate.split("/")))
+                candidates = list(dict.fromkeys([pdate, short_no_zero]))
+                matched_row = next((r for r in all_rows if any(c in r for c in candidates)), None)
+                if matched_row is not None:
+                    row_cache[d] = self._classify_row_text(matched_row)
+                else:
+                    row_cache[d] = {"status": "not_visible", "row_text": ""}
+
+            if all(row_cache.get(p["date"], {}).get("status") != "not_visible" for p in reportable):
+                break
+            if step < 7:
+                self._scroll_grid_dom(priority_page, to_top=False)
+                priority_page.wait_for_timeout(250)
+        return row_cache
+
     def analyze_priority(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Connect to Chrome Priority tab, navigate/filter to the month, and check if already updated."""
         plan = self._build_plan(records)
@@ -366,22 +413,7 @@ class PriorityAutomator:
                     form_open = self._ensure_attendance_form_open(priority_page)
                     month_visible = self._ensure_month_filtered(priority_page, reportable)
 
-                    # Always scroll to the top of the month first so we see the full picture
-                    self._scroll_grid_to_top(priority_page)
-
-                    # Scan virtualized grid via DOM scroll so the entire month is checked without tab switching
-                    row_cache: dict[str, dict[str, Any]] = {}
-                    for step in range(8):
-                        for item in reportable:
-                            d = item["date"]
-                            if d in row_cache and row_cache[d]["status"] != "not_visible":
-                                continue
-                            row_cache[d] = self._inspect_row_status(priority_page, item["priority_date"])
-                        if all(row_cache.get(p["date"], {}).get("status") != "not_visible" for p in reportable):
-                            break
-                        if step < 7:
-                            self._scroll_grid_dom(priority_page, to_top=False)
-                            priority_page.wait_for_timeout(300)
+                    row_cache = self._scan_all_month_rows(priority_page, reportable)
 
                     already_updated = 0
                     needs_update = 0
@@ -485,20 +517,21 @@ class PriorityAutomator:
                     reportable = [p for p in plan if p["action"] == "update_only"]
                     self._ensure_attendance_form_open(priority_page)
                     self._ensure_month_filtered(priority_page, reportable)
-                    self._scroll_grid_to_top(priority_page)
+                    row_cache = self._scan_all_month_rows(priority_page, reportable)
                     already_updated_count = 0
                     for item in plan:
                         if item["action"] == "skip":
                             results.append({"date": item["date"], "status": "skipped", "reason": item["reason"]})
                             continue
 
-                        row_info = self._inspect_row_status(priority_page, item["priority_date"])
+                        row_info = row_cache.get(item["date"], {"status": "not_visible", "row_text": ""})
                         if row_info["status"] == "already_updated":
                             already_updated_count += 1
                             results.append(
                                 {
                                     "date": item["date"],
                                     "status": "already_updated",
+                                    "row_text": row_info["row_text"],
                                     "note": "Row already has reported hours in Priority; skipped",
                                 }
                             )
@@ -571,9 +604,14 @@ class PriorityAutomator:
                 ),
             }
 
+        live_details = [
+            {"date": p["date"], **row_cache.get(p["date"], {"status": "not_visible", "row_text": ""})}
+            for p in reportable
+        ]
         return {
             "mode": "live",
             "cdp_endpoint": cdp_endpoint,
             "delete_allowed": self.DELETE_ALLOWED,
+            "details": live_details,
             "results": results,
         }
