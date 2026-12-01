@@ -98,24 +98,120 @@ class PriorityAutomator:
                     return page
         return None
 
+    def _iter_scopes(self, priority_page: Any) -> list[Any]:
+        """Return page and all child frames (Priority Web often renders forms in iframes)."""
+        scopes: list[Any] = [priority_page]
+        for frame in priority_page.frames:
+            if frame is not priority_page.main_frame and frame not in scopes:
+                scopes.append(frame)
+        return scopes
+
+    def _any_scope_contains(self, priority_page: Any, text: str) -> bool:
+        for scope in self._iter_scopes(priority_page):
+            try:
+                if scope.get_by_text(text, exact=False).count() > 0:
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _ensure_attendance_form_open(self, priority_page: Any) -> bool:
+        """Navigate to 'משטח דווח שעות לפרוייקט' via Priority menu search if not already open."""
+        markers = ("משטח דווח שעות לפרוייקט", "דווח שעות לפרוייקט", "משעה")
+        if any(self._any_scope_contains(priority_page, m) for m in markers):
+            return True
+
+        search_selectors = (
+            'input[placeholder*="חפש"]',
+            'input[placeholder*="חיפוש"]',
+            'input[aria-label*="חפש"]',
+            '[role="searchbox"]',
+            'input[type="search"]',
+        )
+        for scope in self._iter_scopes(priority_page):
+            for sel in search_selectors:
+                try:
+                    box = scope.locator(sel).first
+                    if box.count() > 0 and box.is_visible(timeout=500):
+                        box.click(timeout=1500)
+                        box.fill("משטח דווח שעות לפרוייקט")
+                        priority_page.wait_for_timeout(800)
+                        option = scope.get_by_text("משטח דווח שעות לפרוייקט", exact=False).first
+                        if option.count() > 0:
+                            option.click(timeout=2000)
+                        else:
+                            box.press("Enter")
+                        priority_page.wait_for_timeout(1500)
+                        return any(self._any_scope_contains(priority_page, m) for m in markers)
+                except Exception:
+                    continue
+        return False
+
+    def _any_target_date_visible(self, priority_page: Any, reportable: list[dict[str, Any]]) -> bool:
+        for item in reportable[:5]:
+            pdate = item["priority_date"]
+            short_no_zero = "/".join(str(int(p)) if idx < 2 else p for idx, p in enumerate(pdate.split("/")))
+            for candidate in dict.fromkeys([pdate, short_no_zero]):
+                if self._any_scope_contains(priority_page, candidate):
+                    return True
+        return False
+
+    def _ensure_month_filtered(self, priority_page: Any, reportable: list[dict[str, Any]]) -> bool:
+        """Filter Priority's attendance screen to the target month (via F11 query or date filter) if dates aren't visible."""
+        if not reportable:
+            return False
+        if self._any_target_date_visible(priority_page, reportable):
+            return True
+
+        first_date = reportable[0]["priority_date"]  # e.g. 01/11/26
+        last_date = reportable[-1]["priority_date"]  # e.g. 30/11/26
+        month_suffix = "/".join(first_date.split("/")[1:])  # e.g. 11/26
+
+        # Try Priority F11 Query mode in the active form
+        try:
+            priority_page.keyboard.press("F11")
+            priority_page.wait_for_timeout(600)
+            for scope in self._iter_scopes(priority_page):
+                date_inputs = scope.locator('input[aria-label*="תאריך"], input[name*="DATE"], input[placeholder*="תאריך"]')
+                if date_inputs.count() > 0:
+                    inp = date_inputs.first
+                    if inp.is_visible(timeout=500):
+                        inp.fill(f"{first_date}..{last_date}")
+                        inp.press("Enter")
+                        priority_page.wait_for_timeout(1200)
+                        if self._any_target_date_visible(priority_page, reportable):
+                            return True
+                        inp.fill(f"*{month_suffix}")
+                        inp.press("Enter")
+                        priority_page.wait_for_timeout(1200)
+                        if self._any_target_date_visible(priority_page, reportable):
+                            return True
+        except Exception:
+            pass
+        return self._any_target_date_visible(priority_page, reportable)
+
     def _inspect_row_status(self, priority_page: Any, priority_date: str) -> dict[str, Any]:
-        """Inspect a single date row in Priority's grid to see if it already has hours."""
-        # Try both DD/MM/YY (e.g. 01/11/26) and D/MM/YY (e.g. 1/11/26)
+        """Inspect a single date row across all Priority frames to see if it already has hours."""
         short_no_zero = "/".join(str(int(p)) if idx < 2 else p for idx, p in enumerate(priority_date.split("/")))
         row_text = ""
         found = False
-        for candidate in dict.fromkeys([priority_date, short_no_zero]):
-            loc = priority_page.get_by_text(candidate, exact=False).first
-            if loc.count() > 0:
-                found = True
+        for scope in self._iter_scopes(priority_page):
+            for candidate in dict.fromkeys([priority_date, short_no_zero]):
                 try:
-                    # Try reading the parent row container text
-                    row_text = loc.locator("xpath=ancestor::tr[1]").inner_text(timeout=1000)
+                    loc = scope.get_by_text(candidate, exact=False).first
+                    if loc.count() > 0:
+                        found = True
+                        try:
+                            row_text = loc.locator("xpath=ancestor::tr[1]").inner_text(timeout=800)
+                        except Exception:
+                            try:
+                                row_text = loc.locator("xpath=..").inner_text(timeout=800)
+                            except Exception:
+                                row_text = candidate
+                        break
                 except Exception:
-                    try:
-                        row_text = loc.locator("xpath=..").inner_text(timeout=1000)
-                    except Exception:
-                        row_text = candidate
+                    continue
+            if found:
                 break
 
         if not found:
@@ -124,7 +220,6 @@ class PriorityAutomator:
         normalized = " ".join(row_text.split())
         # Priority shows 000:00 or 00:00 when a day has no reported hours yet
         has_nonzero_hours = bool(
-            # Any time/duration other than 00:00 or 000:00, or known project/activity markers
             any(tok in normalized for tok in ("10600642", "10600168", "P2400960", "P1600592", "דיווח שעות", "_חופשה"))
             or (
                 "000:00" not in normalized
@@ -143,7 +238,7 @@ class PriorityAutomator:
         }
 
     def analyze_priority(self, records: list[AttendanceRecord]) -> dict[str, Any]:
-        """Connect to Chrome Priority tab and check whether this month is already updated."""
+        """Connect to Chrome Priority tab, navigate/filter to the month, and check if already updated."""
         plan = self._build_plan(records)
         reportable = [p for p in plan if p["action"] == "update_only"]
         try:
@@ -167,13 +262,30 @@ class PriorityAutomator:
                     }
 
                 priority_page.bring_to_front()
+                form_open = self._ensure_attendance_form_open(priority_page)
+                month_visible = self._ensure_month_filtered(priority_page, reportable)
+
+                # Scan virtualized grid across multiple PageDown steps so off-screen days are also checked
+                row_cache: dict[str, dict[str, Any]] = {}
+                for step in range(4):
+                    for item in reportable:
+                        d = item["date"]
+                        if d in row_cache and row_cache[d]["status"] != "not_visible":
+                            continue
+                        row_cache[d] = self._inspect_row_status(priority_page, item["priority_date"])
+                    if all(row_cache.get(p["date"], {}).get("status") != "not_visible" for p in reportable):
+                        break
+                    if step < 3:
+                        priority_page.keyboard.press("PageDown")
+                        priority_page.wait_for_timeout(400)
+
                 already_updated = 0
                 needs_update = 0
                 not_visible = 0
                 details: list[dict[str, Any]] = []
 
                 for item in reportable:
-                    info = self._inspect_row_status(priority_page, item["priority_date"])
+                    info = row_cache.get(item["date"], {"status": "not_visible", "row_text": ""})
                     if info["status"] == "already_updated":
                         already_updated += 1
                     elif info["status"] == "needs_update":
@@ -197,6 +309,9 @@ class PriorityAutomator:
                     "mode": "analyzed",
                     "overall_status": overall,
                     "cdp_endpoint": cdp_endpoint,
+                    "frames_checked": len(self._iter_scopes(priority_page)),
+                    "form_open": form_open,
+                    "month_visible": month_visible,
                     "total_reportable": total_reportable,
                     "already_updated": already_updated,
                     "needs_update": needs_update,
@@ -263,6 +378,9 @@ class PriorityAutomator:
                     }
 
                 priority_page.bring_to_front()
+                reportable = [p for p in plan if p["action"] == "update_only"]
+                self._ensure_attendance_form_open(priority_page)
+                self._ensure_month_filtered(priority_page, reportable)
                 already_updated_count = 0
                 for item in plan:
                     if item["action"] == "skip":
@@ -281,9 +399,14 @@ class PriorityAutomator:
                         )
                         continue
 
-                    # Locate the date row in Priority's attendance grid (read-only/update-only)
-                    date_locator = priority_page.get_by_text(item["priority_date"], exact=False).first
-                    if date_locator.count() == 0:
+                    # Locate the date row across Priority frames
+                    date_locator = None
+                    for scope in self._iter_scopes(priority_page):
+                        loc = scope.get_by_text(item["priority_date"], exact=False).first
+                        if loc.count() > 0:
+                            date_locator = loc
+                            break
+                    if date_locator is None:
                         results.append(
                             {
                                 "date": item["date"],
