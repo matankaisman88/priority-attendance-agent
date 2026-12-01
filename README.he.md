@@ -33,6 +33,7 @@ flowchart LR
 priority-attendance-agent/
 ├── README.md                  # תיעוד באנגלית
 ├── README.he.md               # תיעוד בעברית
+├── setup.bat                  # התקנה אוטומטית (PowerShell, .venv, תלויות, Playwright, הרשאות Chrome)
 ├── requirements.txt           # תלויות פייתון (playwright, pytest)
 ├── server.py                  # שרת ממשק העובד ו-API מקומי
 ├── cli.py                     # הרצה משורת הפקודה
@@ -54,15 +55,36 @@ priority-attendance-agent/
 
 ## הפעלה מהירה
 
-### 1. התקנת תלויות
+### התקנה והגדרה אוטומטית (מומלץ ל-Windows)
+
+הריצו את קובץ ההתקנה האחת (בלחיצה כפולה או מהטרמינל):
 
 ```powershell
+.\setup.bat
+```
+
+הסקריפט מטפל באופן אוטומטי בכל הדרישות:
+- מתקן את הרשאות PowerShell (`RemoteSigned` למשתמש הנוכחי) כדי ש-`.venv\Scripts\activate` יעבוד.
+- יוצר את סביבת ה-`.venv`, מתקין את כל התלויות מ-`requirements.txt` ואת דרייבר `playwright`.
+- מריץ בדיקות (`pytest -v`) לאימות ההתקנה.
+- בודק ומפעיל את **Chrome Remote Debugging (פורט 9222)** ופותח את Priority ואת `chrome://inspect/#remote-debugging` לאישור הרשאות הדפדפן.
+- מציע להפעיל את ממשק הווב (`server.py`) מיד בסיום.
+
+---
+
+### התקנה ידנית (חלופה)
+
+#### 1. התקנת תלויות
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
+playwright install chromium
 ```
 
-### 2. הפעלת Remote Debugging ב-Chrome
+#### 2. הפעלת Remote Debugging ב-Chrome
 
 פתחו את Google Chrome, התחברו למערכת Priority (`https://priority.aman.co.il`), והפעילו Remote Debugging דרך:
 - `chrome://inspect/#remote-debugging`, **או**

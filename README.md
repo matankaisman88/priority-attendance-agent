@@ -33,6 +33,7 @@ flowchart LR
 priority-attendance-agent/
 ├── README.md                  # English documentation
 ├── README.he.md               # Hebrew documentation (תיעוד בעברית)
+├── setup.bat                  # One-click Windows setup (PowerShell policy, .venv, deps, Playwright, Chrome CDP)
 ├── requirements.txt           # Python dependencies (playwright, pytest)
 ├── server.py                  # Local Web UI + REST API server
 ├── cli.py                     # Command-line runner
@@ -54,15 +55,36 @@ priority-attendance-agent/
 
 ## Quick Start
 
-### 1. Install Dependencies
+### One-Click Setup (Recommended for Windows)
+
+Run the all-in-one setup script (double-click or run from terminal):
 
 ```powershell
+.\setup.bat
+```
+
+The script automatically handles everything:
+- Configures PowerShell execution policy (`RemoteSigned` for `CurrentUser`) so `.venv\Scripts\activate` works.
+- Creates `.venv`, installs all dependencies from `requirements.txt`, and installs the `playwright` Chromium driver.
+- Runs `pytest -v` to verify the environment.
+- Checks and configures **Chrome Remote Debugging (port 9222)** and opens Priority + `chrome://inspect/#remote-debugging` so you can grant browser permissions.
+- Offers to launch the Web UI (`server.py`) immediately when done.
+
+---
+
+### Manual Setup (Alternative)
+
+#### 1. Install Dependencies
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
+playwright install chromium
 ```
 
-### 2. Enable Chrome Remote Debugging
+#### 2. Enable Chrome Remote Debugging
 
 Open Google Chrome, log in to Priority ERP (`https://priority.aman.co.il`), and enable remote debugging via:
 - `chrome://inspect/#remote-debugging`, **or**
