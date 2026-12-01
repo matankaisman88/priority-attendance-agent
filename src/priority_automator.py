@@ -34,6 +34,7 @@ class AutomatorConfig:
     cdp_url: str = "http://localhost:9222"
     priority_url_substring: str = "https://priority.aman.co.il"
     dry_run: bool = True
+    user_approved_delete: bool = False  # Deletion is forbidden unless explicitly approved by the user
     # Default Priority subform values (verified against user's Priority instance)
     default_project: str = "10600642"
     default_task: str = "P2400960"

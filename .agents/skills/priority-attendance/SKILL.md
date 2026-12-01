@@ -14,8 +14,11 @@ enter or update it in **Priority ERP**.
 
 ## Mandatory Rules (NEVER Violate)
 
-1. **NEVER delete a record:** Only update existing rows/fields in Priority. Never
-   click Delete Row (`מחק רשומה`).
+1. **NEVER delete a record without explicit user approval:** By default, only
+   update existing rows/fields in Priority (`עדכון בלבד`). Never click Delete
+   Row (`מחק רשומה`) on your own. If a row must be deleted (for example, an
+   accidental entry on a Friday/Saturday), pause and ask the user for explicit
+   approval first, and delete only after the user confirms.
 2. **Fridays and Saturdays are NOT work days:**
    - Days marked `ו` / `פנוי` (Friday) or `שבת` / `שבת/חג` (Saturday) MUST be
      skipped and left empty (`000:00`). Never enter hours, entry/exit times, or
