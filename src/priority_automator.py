@@ -1602,15 +1602,21 @@ class PriorityAutomator:
     _JS_HEADER_RECT = r"""
         const norm = t => (t || '').replace(/\s+/g, ' ').trim();
         const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? r : null; };
+        // The status bar at the bottom shows the active field name ("שדה משעה"), which has the same text as the
+        // column header: the real header is the TOPMOST match; other headers are the matches closest to its row.
         const findHeader = (lbl, nearTop) => {
-            let best = null, area = 1e12;
+            let best = null, bestScore = 1e12, bestArea = 1e12;
             for (const el of document.querySelectorAll('th, [role="columnheader"], [class*="header"], [class*="col"], div, span, td, label')) {
                 const t = norm(el.innerText);
                 if (!(t === lbl || (lbl === 'פרויקט' && t === 'פרוייקט'))) continue;
                 const r = vis(el);
                 if (!r) continue;
                 if (nearTop !== null && Math.abs(r.top - nearTop) > 35) continue;
-                if (r.width * r.height < area) { area = r.width * r.height; best = r; }
+                const score = nearTop === null ? r.top : Math.abs(r.top - nearTop);
+                const area = r.width * r.height;
+                if (score < bestScore - 0.5 || (Math.abs(score - bestScore) <= 0.5 && area < bestArea)) {
+                    bestScore = score; bestArea = area; best = r;
+                }
             }
             return best;
         };
@@ -1672,6 +1678,23 @@ class PriorityAutomator:
                 continue
         return None
 
+    def _mouse_click_cell(self, priority_page: Any, scope: Any, label: str) -> bool:
+        """Mouse click at the centre of the tagged cell (works when Playwright's actionability checks time out)."""
+        try:
+            pos = scope.evaluate(
+                """(label) => { const el = document.querySelector('[data-pri-cell="' + label + '"]');
+                    if (!el) return null; const r = el.getBoundingClientRect();
+                    if (!(r.width > 0 && r.height > 0)) return null;
+                    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }""",
+                label,
+            )
+            if not pos or pos["x"] < 0 or pos["y"] < 0:
+                return False
+            priority_page.mouse.click(pos["x"], pos["y"])
+            return True
+        except Exception:
+            return False
+
     def _activate_subform_cell(self, priority_page: Any, label: str) -> Any | None:
         """Click the first subform row's cell under header `label` until THAT cell is the focused input (Priority
         needs up to two clicks: the first one may only select/scroll). Returns the scope, or None."""
@@ -1685,9 +1708,10 @@ class PriorityAutomator:
                 try:
                     scope.locator(f'[data-pri-cell="{label}"]').first.click(timeout=1500)
                 except Exception as exc:
-                    self.trace.append(f"activate {label}: click error {str(exc)[:90]}")
-                    priority_page.wait_for_timeout(500)
-                    continue
+                    self.trace.append(f"activate {label}: click error {str(exc)[:60]!r}, trying a mouse click")
+                    if not self._mouse_click_cell(priority_page, scope, label):
+                        priority_page.wait_for_timeout(500)
+                        continue
                 priority_page.wait_for_timeout(550)
                 found = self._active_under_header(label, priority_page)
                 if found is not None:
@@ -1971,11 +1995,22 @@ class PriorityAutomator:
                         self._dismiss_priority_modal_if_any(priority_page)
                         date_locator.click(timeout=5000)
                     except Exception as exc:
+                        blocking = self._dismiss_priority_modal_if_any(priority_page)
+                        if blocking:
+                            # Priority refuses to leave the previous row (e.g. 5412 / 5407): never push on.
+                            results.append(
+                                {
+                                    "date": item["date"],
+                                    "status": "stopped",
+                                    "error": f"Priority blocks the screen: {blocking[:160]} | {self.WEDGED_MESSAGE}",
+                                }
+                            )
+                            break
                         results.append(
                             {
                                 "date": item["date"],
                                 "status": "click_error",
-                                "error": str(exc),
+                                "error": str(exc)[:200],
                             }
                         )
                         continue
