@@ -442,6 +442,7 @@ class PriorityAutomator:
         """Scan the Priority month grid once per scroll step (fast, background-safe)."""
         self._scroll_grid_to_top(priority_page)
         row_cache: dict[str, dict[str, Any]] = {}
+        prev_found_count = -1
         for step in range(8):
             all_rows: list[str] = []
             for scope in self._iter_scopes(priority_page):
@@ -461,8 +462,10 @@ class PriorityAutomator:
                 else:
                     row_cache[d] = {"status": "not_visible", "row_text": ""}
 
-            if all(row_cache.get(p["date"], {}).get("status") != "not_visible" for p in reportable):
+            found_count = sum(1 for v in row_cache.values() if v["status"] != "not_visible")
+            if found_count == len(reportable) or (step >= 1 and found_count == prev_found_count):
                 break
+            prev_found_count = found_count
             if step < 7:
                 self._scroll_grid_dom(priority_page, to_top=False)
                 priority_page.wait_for_timeout(250)
@@ -755,6 +758,15 @@ class PriorityAutomator:
                                 "status": "already_updated",
                                 "row_text": row_info["row_text"],
                                 "note": "Row already has reported hours in Priority; skipped",
+                            }
+                        )
+                        continue
+                    if row_info["status"] == "not_visible":
+                        results.append(
+                            {
+                                "date": item["date"],
+                                "status": "not_found",
+                                "error": f"Row {item['priority_date']} not visible in current grid",
                             }
                         )
                         continue
