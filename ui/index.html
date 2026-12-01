@@ -316,6 +316,21 @@
           </table>
         </div>
         <div class="log-box" id="logBox">מוכן לניתוח דוח נוכחות...</div>
+        <div id="priorityLiveWrap" style="display:none;margin-top:14px;">
+          <h3 id="priorityLiveHeading" style="margin:0 0 8px;font-size:1rem;color:var(--accent);">תצוגת פריוריטי חיה (שקיפות מול המערכת)</h3>
+          <div class="table-wrap" style="max-height:240px;">
+            <table>
+              <thead>
+                <tr>
+                  <th id="thLiveDate">תאריך</th>
+                  <th id="thLiveStatus">מצב בפריוריטי</th>
+                  <th id="thLiveRow">נתונים חיים מפריוריטי</th>
+                </tr>
+              </thead>
+              <tbody id="priorityLiveBody"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -470,6 +485,29 @@
       el.innerHTML = `<span>${message}</span>${actionHtml ? `<div style="margin-top:8px;">${actionHtml}</div>` : ""}`;
     }
 
+    function renderPriorityLiveView(details) {
+      const wrap = document.getElementById("priorityLiveWrap");
+      const tbody = document.getElementById("priorityLiveBody");
+      if (!details || !details.length) {
+        wrap.style.display = "none";
+        return;
+      }
+      wrap.style.display = "block";
+      tbody.innerHTML = details.map(d => {
+        let badge = `<span class="badge b-skip">${lang === "he" ? "לא נראה" : "Not visible"}</span>`;
+        if (d.status === "already_updated") {
+          badge = `<span class="badge b-report">${lang === "he" ? "מעודכן ✅" : "Updated ✅"}</span>`;
+        } else if (d.status === "needs_update") {
+          badge = `<span class="badge b-warn">${lang === "he" ? "חסר - לעדכון ⚡" : "Missing ⚡"}</span>`;
+        }
+        return `<tr>
+          <td>${d.date}</td>
+          <td>${badge}</td>
+          <td style="font-family:Consolas,monospace;font-size:0.8rem;white-space:normal;">${d.row_text || "—"}</td>
+        </tr>`;
+      }).join("");
+    }
+
     function runPartialFill() {
       document.getElementById("dryRun").checked = false;
       runAutomation(true);
@@ -499,6 +537,7 @@
         }
         const a = data.analysis;
         lastAnalysis = a;
+        renderPriorityLiveView(a.details || []);
         if (a.overall_status === "already_updated") {
           showPriorityAlert(
             "ok",

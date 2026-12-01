@@ -301,29 +301,39 @@ class PriorityAutomator:
             "row_text": normalized,
         }
 
-    def _scroll_grid_to_top(self, priority_page: Any) -> None:
-        """Focus the Priority grid and scroll to the top of the month before scanning."""
-        # Click inside the grid (first visible date or gridcell) so keyboard PageUp/Home targets the subform
+    def _scroll_grid_dom(self, priority_page: Any, *, to_top: bool = False) -> None:
+        """Scroll Priority's scrollable containers via DOM JS without switching Chrome tabs."""
+        js = (
+            """(toTop) => {
+                document.querySelectorAll('*').forEach(el => {
+                    if (el.scrollHeight > el.clientHeight + 20) {
+                        const style = window.getComputedStyle(el);
+                        if (style.overflowY === 'auto' || style.overflowY === 'scroll' || el.tagName === 'TBODY') {
+                            if (toTop) {
+                                el.scrollTop = 0;
+                            } else {
+                                el.scrollTop = Math.min(el.scrollHeight, el.scrollTop + Math.max(250, el.clientHeight * 0.75));
+                            }
+                        }
+                    }
+                });
+                if (toTop) {
+                    window.scrollTo(0, 0);
+                } else {
+                    window.scrollBy(0, 400);
+                }
+            }"""
+        )
         for scope in self._iter_scopes(priority_page):
             try:
-                cell = scope.locator('[role="gridcell"], td input, tr input').first
-                if cell.count() > 0 and cell.is_visible(timeout=500):
-                    cell.click(timeout=1000)
-                    break
+                scope.evaluate(js, to_top)
             except Exception:
                 continue
 
-        for _ in range(5):
-            try:
-                priority_page.keyboard.press("PageUp")
-                priority_page.wait_for_timeout(180)
-            except Exception:
-                break
-        try:
-            priority_page.keyboard.press("Control+Home")
-            priority_page.wait_for_timeout(300)
-        except Exception:
-            pass
+    def _scroll_grid_to_top(self, priority_page: Any) -> None:
+        """Scroll Priority's grid to the top of the month in the background."""
+        self._scroll_grid_dom(priority_page, to_top=True)
+        priority_page.wait_for_timeout(250)
 
     def analyze_priority(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Connect to Chrome Priority tab, navigate/filter to the month, and check if already updated."""
@@ -352,16 +362,16 @@ class PriorityAutomator:
                     }
 
                 try:
-                    priority_page.bring_to_front()
+                    # Run silently in the background Priority tab without switching away from the Agent UI
                     form_open = self._ensure_attendance_form_open(priority_page)
                     month_visible = self._ensure_month_filtered(priority_page, reportable)
 
                     # Always scroll to the top of the month first so we see the full picture
                     self._scroll_grid_to_top(priority_page)
 
-                    # Scan virtualized grid across PageDown steps so the entire month is checked
+                    # Scan virtualized grid via DOM scroll so the entire month is checked without tab switching
                     row_cache: dict[str, dict[str, Any]] = {}
-                    for step in range(6):
+                    for step in range(8):
                         for item in reportable:
                             d = item["date"]
                             if d in row_cache and row_cache[d]["status"] != "not_visible":
@@ -369,9 +379,9 @@ class PriorityAutomator:
                             row_cache[d] = self._inspect_row_status(priority_page, item["priority_date"])
                         if all(row_cache.get(p["date"], {}).get("status") != "not_visible" for p in reportable):
                             break
-                        if step < 5:
-                            priority_page.keyboard.press("PageDown")
-                            priority_page.wait_for_timeout(350)
+                        if step < 7:
+                            self._scroll_grid_dom(priority_page, to_top=False)
+                            priority_page.wait_for_timeout(300)
 
                     already_updated = 0
                     needs_update = 0
@@ -472,10 +482,10 @@ class PriorityAutomator:
                     }
 
                 try:
-                    priority_page.bring_to_front()
                     reportable = [p for p in plan if p["action"] == "update_only"]
                     self._ensure_attendance_form_open(priority_page)
                     self._ensure_month_filtered(priority_page, reportable)
+                    self._scroll_grid_to_top(priority_page)
                     already_updated_count = 0
                     for item in plan:
                         if item["action"] == "skip":
@@ -494,13 +504,28 @@ class PriorityAutomator:
                             )
                             continue
 
-                        # Locate the date row across Priority frames
+                        # Locate the date row across Priority frames (handles both <input value="..."> and text cells)
+                        short_no_zero = "/".join(
+                            str(int(p)) if idx < 2 else p for idx, p in enumerate(item["priority_date"].split("/"))
+                        )
                         date_locator = None
-                        for scope in self._iter_scopes(priority_page):
-                            loc = scope.get_by_text(item["priority_date"], exact=False).first
-                            if loc.count() > 0:
-                                date_locator = loc
+                        for _scroll_try in range(4):
+                            for scope in self._iter_scopes(priority_page):
+                                for cand in dict.fromkeys([item["priority_date"], short_no_zero]):
+                                    inp_loc = scope.locator(f'input[value="{cand}"]').first
+                                    if inp_loc.count() > 0:
+                                        date_locator = inp_loc
+                                        break
+                                    txt_loc = scope.get_by_text(cand, exact=False).first
+                                    if txt_loc.count() > 0:
+                                        date_locator = txt_loc
+                                        break
+                                if date_locator is not None:
+                                    break
+                            if date_locator is not None:
                                 break
+                            self._scroll_grid_dom(priority_page, to_top=False)
+                            priority_page.wait_for_timeout(250)
                         if date_locator is None:
                             results.append(
                                 {
