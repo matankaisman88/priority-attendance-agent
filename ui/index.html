@@ -605,7 +605,11 @@
       const logBox = document.getElementById("logBox");
       const runBtn = document.getElementById("runBtn");
       runBtn.disabled = true;
-      logBox.textContent = lang === "he" ? "מריץ... (אם Chrome מבקש אישור Remote Debugging, לחץ Allow ב-Chrome)" : "Running... (if Chrome prompts for Remote Debugging permission, click Allow in Chrome)";
+      const runMsg = lang === "he"
+        ? "מריץ עדכון בפריוריטי... (אם Chrome מבקש אישור Remote Debugging, לחץ Allow ב-Chrome)"
+        : "Running Priority update... (if Chrome prompts for Remote Debugging permission, click Allow in Chrome)";
+      logBox.textContent = runMsg;
+      showPriorityAlert("info", runMsg);
       try {
         const res = await fetch("/api/run", {
           method: "POST",
@@ -618,11 +622,34 @@
           if (data.execution && data.execution.details) {
             renderPriorityLiveView(data.execution.details);
           }
+          if (!res.ok || data.error || (data.execution && data.execution.mode === "error")) {
+            const errMsg = data.error || (data.execution && data.execution.error) || `HTTP ${res.status}`;
+            showPriorityAlert("err", errMsg);
+          } else if (data.execution && data.execution.mode === "dry_run") {
+            showPriorityAlert(
+              "info",
+              lang === "he"
+                ? `הרצת בדיקה (Dry Run) הסתיימה: ${data.execution.planned_updates} ימים מתוכננים לעדכון, ${data.execution.skipped} דולגו.`
+                : `Dry Run complete: ${data.execution.planned_updates} planned updates, ${data.execution.skipped} skipped.`
+            );
+          } else if (data.execution && data.execution.mode === "live") {
+            const results = data.execution.results || [];
+            const updatedCnt = results.filter(r => r.status === "updated").length;
+            const locatedCnt = results.filter(r => r.status === "located").length;
+            const skippedCnt = results.filter(r => r.status === "already_updated").length;
+            const notFoundCnt = results.filter(r => r.status === "not_found" || r.status === "click_error").length;
+            const summaryMsg = lang === "he"
+              ? `הסתיים: ${updatedCnt} עודכנו, ${locatedCnt} אותרו, ${skippedCnt} כבר מעודכנים, ${notFoundCnt} לא נמצאו.`
+              : `Finished: ${updatedCnt} updated, ${locatedCnt} located, ${skippedCnt} already updated, ${notFoundCnt} not found.`;
+            showPriorityAlert(notFoundCnt > 0 ? "warn" : "ok", summaryMsg);
+          }
           logBox.textContent = JSON.stringify(data, null, 2);
         } catch {
+          showPriorityAlert("err", `HTTP ${res.status}: ${rawText}`);
           logBox.textContent = `HTTP ${res.status}: ${rawText}`;
         }
       } catch (err) {
+        showPriorityAlert("err", `Network/Server error: ${err}`);
         logBox.textContent = `Network/Server error: ${err}`;
       } finally {
         runBtn.disabled = false;
