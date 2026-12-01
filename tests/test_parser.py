@@ -215,3 +215,12 @@ def test_overwrite_flag_defaults_off_and_is_reported_in_dry_run() -> None:
     assert AutomatorConfig().overwrite_all is False
     res = PriorityAutomator(AutomatorConfig(dry_run=True, overwrite_all=True)).run(recs)
     assert res["overwrite_all"] is True and res["delete_allowed"] is False
+
+
+def test_delete_is_only_allowed_for_an_approved_true_reset() -> None:
+    from src.priority_automator import AutomatorConfig, PriorityAutomator
+
+    assert PriorityAutomator().delete_allowed is False
+    assert PriorityAutomator(AutomatorConfig(reset_zero=True)).delete_allowed is False  # chosen but not approved
+    assert PriorityAutomator(AutomatorConfig(user_approved_delete=True)).delete_allowed is False  # approved, no reset
+    assert PriorityAutomator(AutomatorConfig(reset_zero=True, user_approved_delete=True)).delete_allowed is True

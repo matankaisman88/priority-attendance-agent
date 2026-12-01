@@ -1,7 +1,8 @@
 """Automated Priority ERP attendance updater via Chrome DevTools Protocol (CDP).
 
 Safety invariants enforced by this module:
-1. NEVER delete any record in Priority (update-only).
+1. Update-only: records are never deleted, EXCEPT in a "true reset" that the user chose and explicitly
+   confirmed (config.user_approved_delete): it deletes only the report (subform) rows of the report's work days.
 2. NEVER report Fridays or Saturdays (records with action != 'report' are skipped).
 """
 
@@ -40,6 +41,7 @@ class AutomatorConfig:
     priority_url_substring: str = "https://priority.aman.co.il"
     dry_run: bool = True
     debug_dir: str | None = None  # developer diagnostics: save a screenshot per step into this folder
+    reset_zero: bool = False  # TRUE reset: delete the report rows of the report's work days (needs user_approved_delete)
     overwrite_all: bool = False  # Reset mode: rewrite EVERY reportable day from the report, even if it already matches
     user_approved_delete: bool = False  # Deletion is forbidden unless explicitly approved by the user
     # Default Priority subform values (verified against user's Priority instance)
@@ -122,11 +124,13 @@ _SHARED_CDP_SESSION = _PersistentCDPSession()
 class PriorityAutomator:
     """Connects to an active Chrome session via CDP and updates Priority attendance."""
 
-    DELETE_ALLOWED = False  # Hard safety invariant: never delete records.
+    DELETE_ALLOWED = False  # Hard safety invariant: never delete, unless the user approved a TRUE reset (see delete_allowed).
 
     def __init__(self, config: AutomatorConfig | None = None) -> None:
         self.config = config or AutomatorConfig()
         self.wedged = False  # Priority screen stuck on a re-appearing error dialog
+        # Deletion is possible ONLY for an explicitly chosen and approved true reset.
+        self.delete_allowed = bool(self.DELETE_ALLOWED or (self.config.reset_zero and self.config.user_approved_delete))
         self.trace: list[str] = []  # human-readable log of what the automation did (returned to the UI)
 
     WEDGED_MESSAGE = (
@@ -793,12 +797,7 @@ class PriorityAutomator:
         for step in steps:
             kind, _, arg = step.partition(":")
             if kind == "click":
-                ok = False
-                for scope in self._iter_scopes(page):
-                    if self._tag_subform_input_under_header(scope, arg):
-                        scope.locator(f'[data-pri-subcol="{arg}"]').first.click(timeout=1500)
-                        ok = True
-                        break
+                ok = self._activate_subform_cell(page, arg) is not None
                 log.append(f"click {arg}: {'ok' if ok else 'NO INPUT'}")
             elif kind == "type":
                 allowed = False
@@ -832,6 +831,53 @@ class PriorityAutomator:
                     break
                 page.keyboard.press(arg)
                 log.append(f"key {arg}: ok")
+            elif kind == "trash":
+                # toolbar delete icon; only when the focus is inside the subform
+                if not any(self._active_in_subform(sc) for sc in self._iter_scopes(page)):
+                    log.append("trash: REFUSED (focus is not in the subform)")
+                    break
+                clicked = False
+                for scope in self._iter_scopes(page):
+                    try:
+                        icons = scope.locator('[class*="icon-new_delete"], [class*="icon-delete"]')
+                        for i in range(min(icons.count(), 6)):
+                            if icons.nth(i).is_visible():
+                                icons.nth(i).click(timeout=1500, force=True)
+                                clicked = True
+                                break
+                        if clicked:
+                            break
+                    except Exception:
+                        continue
+                log.append(f"trash: {'clicked' if clicked else 'NO ICON'}")
+            elif kind == "dlgtext":
+                txt = ""
+                for scope in self._iter_scopes(page):
+                    try:
+                        dlg = scope.locator('dialog[open], [role="dialog"]').first
+                        if dlg.count() > 0 and dlg.is_visible(timeout=300):
+                            txt = " ".join(dlg.inner_text(timeout=500).split())
+                            break
+                    except Exception:
+                        continue
+                log.append(f"dialog: {txt or '(none)'}")
+            elif kind == "dlg":
+                if arg not in {"אישור", "כן", "ביטול", "לא"}:
+                    log.append(f"dlg {arg}: REFUSED")
+                    break
+                done = False
+                for scope in self._iter_scopes(page):
+                    try:
+                        dlg = scope.locator('dialog[open], [role="dialog"]').first
+                        if dlg.count() > 0 and dlg.is_visible(timeout=300):
+                            b = dlg.locator("button").filter(has_text=arg).first
+                            if b.count() > 0:
+                                b.click(timeout=1500)
+                                done = True
+                                break
+                    except Exception:
+                        continue
+                log.append(f"dlg {arg}: {'clicked' if done else 'NO BUTTON'}")
             elif kind == "shot":
                 pass
             page.wait_for_timeout(500)
@@ -962,7 +1008,7 @@ class PriorityAutomator:
                         for c in scope.evaluate(
                             """() => Array.from(document.querySelectorAll('*'))
                                 .map(e => ({ e, r: e.getBoundingClientRect() }))
-                                .filter(x => x.r.width > 0 && x.r.height > 0 && x.r.width < 80 && x.r.left > 330 && x.r.left < 520 && x.r.top > 60 && x.r.top < 140)
+                                .filter(x => x.r.width > 0 && x.r.height > 0 && x.r.width < 80 && x.r.left > 85 && x.r.left < 130 && x.r.top > 120 && x.r.top < 165)
                                 .map(x => ({ tag: x.e.tagName, cls: String(x.e.className && x.e.className.baseVal !== undefined ? x.e.className.baseVal : x.e.className).slice(0, 80), id: x.e.id, l: Math.round(x.r.left), t: Math.round(x.r.top), w: Math.round(x.r.width) }))"""
                         )
                     )
@@ -1534,6 +1580,77 @@ class PriorityAutomator:
                 self.trace.append(f"activate {label}: attempt {attempt} clicked but focus is not a subform input")
         return None
 
+    def _click_toolbar_trash(self, priority_page: Any) -> bool:
+        """Click the toolbar delete icon (acts on the focused subform row). Caller must have focused a subform cell."""
+        for scope in self._iter_scopes(priority_page):
+            try:
+                if not self._active_in_subform(scope):
+                    continue
+                icons = scope.locator('[class*="icon-new_delete"]')
+                for i in range(min(icons.count(), 6)):
+                    if icons.nth(i).is_visible():
+                        icons.nth(i).click(timeout=1500, force=True)
+                        return True
+            except Exception:
+                continue
+        return False
+
+    def _answer_delete_dialog(self, priority_page: Any, confirm: bool) -> str | None:
+        """Handle Priority's 'למחוק את הפריט?' confirmation. Returns its text, or None if no such dialog."""
+        for _ in range(8):
+            for scope in self._iter_scopes(priority_page):
+                try:
+                    dlg = scope.locator('dialog[open], [role="dialog"]').first
+                    if dlg.count() > 0 and dlg.is_visible(timeout=250):
+                        text = " ".join(dlg.inner_text(timeout=500).split())
+                        if "למחוק" not in text:
+                            return None  # some other dialog: never confirm it
+                        wanted = "כן" if confirm else "ביטול"
+                        btn = dlg.locator("button").filter(has_text=wanted).first
+                        if btn.count() > 0:
+                            btn.click(timeout=1500)
+                            return text
+                except Exception:
+                    continue
+            priority_page.wait_for_timeout(250)
+        return None
+
+    def _reset_day(self, priority_page: Any, item: dict[str, Any]) -> dict[str, Any]:
+        """TRUE RESET of one day: delete the day's report rows in the subform until the day is back to 000:00.
+
+        Only runs when the user chose the true reset AND approved deletion (delete_allowed). It deletes subform
+        rows only, never the parent day record, and only for work days of the report."""
+        base = {"date": item["date"]}
+        if not self.delete_allowed:
+            return {**base, "status": "reset_failed", "note": "Deletion is not approved (delete_allowed is false)"}
+        active_date = self._current_parent_date(priority_page)
+        if not self._same_date(active_date, item["priority_date"]):
+            return {**base, "status": "reset_failed", "note": f"Skipped: cursor is on {active_date!r}, not on {item['priority_date']}"}
+
+        deleted = 0
+        for _ in range(8):
+            state = self._inspect_row_status(priority_page, item["priority_date"])
+            if state["status"] != "already_updated":
+                break  # needs_update == the day is back to 000:00 (not_visible: stop, verified below)
+            if self._activate_subform_cell(priority_page, "עד שעה") is None:
+                break
+            if not self._click_toolbar_trash(priority_page):
+                break
+            if self._answer_delete_dialog(priority_page, confirm=True) is None:
+                break
+            deleted += 1
+            priority_page.wait_for_timeout(1500)
+            self._dismiss_priority_modal_if_any(priority_page)
+
+        final = self._inspect_row_status(priority_page, item["priority_date"])
+        ok = final["status"] == "needs_update"
+        return {
+            **base,
+            "status": "reset_done" if ok else "reset_failed",
+            "deleted_rows": deleted,
+            "note": f"Deleted {deleted} report row(s); day is {'back to 000:00' if ok else 'NOT zero: ' + final.get('row_text', '')}",
+        }
+
     def _fill_by_tab_order(
         self, priority_page: Any, entry_t: str, exit_t: str, customer: str, task: str, activity: str
     ) -> str | None:
@@ -1696,7 +1813,8 @@ class PriorityAutomator:
             return {
                 "mode": "dry_run",
                 "overwrite_all": self.config.overwrite_all,
-                "delete_allowed": self.DELETE_ALLOWED,
+                "delete_allowed": self.delete_allowed,
+                "reset_zero": self.config.reset_zero,
                 "planned_updates": sum(1 for p in plan if p["action"] == "update_only"),
                 "skipped": sum(1 for p in plan if p["action"] == "skip"),
                 "plan": plan,
@@ -1747,7 +1865,14 @@ class PriorityAutomator:
                     was_mismatch = row_info["status"] == "mismatch"
                     item["_empty_row"] = row_info["status"] == "needs_update"
                     was_overwrite = self.config.overwrite_all and row_info["status"] in ("already_updated", "mismatch")
-                    if row_info["status"] == "already_updated" and not self.config.overwrite_all:
+                    if self.config.reset_zero and row_info["status"] == "needs_update":
+                        results.append({"date": item["date"], "status": "already_zero", "note": "Day is already 000:00"})
+                        continue
+                    if (
+                        row_info["status"] == "already_updated"
+                        and not self.config.overwrite_all
+                        and not self.config.reset_zero
+                    ):
                         results.append(
                             {
                                 "date": item["date"],
@@ -1794,6 +1919,9 @@ class PriorityAutomator:
 
                     priority_page.wait_for_timeout(400)
                     self._ensure_subform_open(priority_page, date_locator)
+                    if self.config.reset_zero:
+                        results.append(self._reset_day(priority_page, item))
+                        continue
                     fill_note = self._fill_subform_row(priority_page, item)
                     # Refresh cached row status after saving: ONLY report 'updated' if Priority actually saved non-zero hours!
                     refreshed = self._inspect_row_status(
@@ -1831,7 +1959,7 @@ class PriorityAutomator:
                     "mode": "live",
                     "trace": self.trace,
                     "cdp_endpoint": cdp_endpoint,
-                    "delete_allowed": self.DELETE_ALLOWED,
+                    "delete_allowed": self.delete_allowed,
                     "details": live_details,
                     "results": results,
                 }

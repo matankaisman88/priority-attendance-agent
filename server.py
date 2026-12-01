@@ -20,6 +20,19 @@ from src.priority_automator import AutomatorConfig, PriorityAutomator, _SHARED_C
 
 ROOT_DIR = Path(__file__).resolve().parent
 UI_FILE = ROOT_DIR / "ui" / "index.html"
+LOG_DIR = ROOT_DIR / "logs"
+
+
+def write_system_log(endpoint: str, payload: dict[str, Any]) -> None:
+    """Append one JSON line per automation call to logs/agent-YYYY-MM-DD.log (system log, not shown in the UI)."""
+    try:
+        LOG_DIR.mkdir(exist_ok=True)
+        entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "endpoint": endpoint, **payload}
+        path = LOG_DIR / f"agent-{time.strftime('%Y-%m-%d')}.log"
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass  # logging must never break an automation run
 
 
 def _find_chrome_exe() -> str | None:
@@ -176,6 +189,8 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             raw_text = data.get("text", "")
             dry_run = bool(data.get("dry_run", True))
             overwrite_all = bool(data.get("overwrite", False))
+            # TRUE reset deletes report rows: needs BOTH flags (the UI asks the user twice).
+            reset_zero = bool(data.get("reset", False)) and bool(data.get("approve_delete", False))
             cdp_url = str(data.get("cdp_url", "http://localhost:9222")).strip()
             priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()
 
@@ -191,6 +206,8 @@ class AttendanceHandler(BaseHTTPRequestHandler):
                 priority_url_substring=priority_url,
                 dry_run=dry_run,
                 overwrite_all=overwrite_all,
+                reset_zero=reset_zero,
+                user_approved_delete=reset_zero,
             )
             automator = PriorityAutomator(config)
             try:
@@ -198,6 +215,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Execution failed: {exc}"})
                 return
+            write_system_log("/api/run", {"dry_run": dry_run, "overwrite": overwrite_all, "reset": reset_zero, "summary": summary, "execution": result})
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -229,6 +247,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Priority analysis failed: {exc}"})
                 return
+            write_system_log("/api/analyze-priority", {"summary": summary, "analysis": analysis})
             self._send_json(HTTPStatus.OK, {"summary": summary, "analysis": analysis})
             return
 

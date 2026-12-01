@@ -2,7 +2,7 @@
 name: priority-attendance
 description: >-
   Automates entering monthly employee attendance reports into Priority ERP
-  via the Chrome browser subagent, strictly enforcing update-only (never delete)
+  via the Chrome browser subagent, strictly enforcing update-only (delete only in an explicitly confirmed "true reset")
   and weekend-skipping rules.
 ---
 

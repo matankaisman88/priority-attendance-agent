@@ -163,18 +163,6 @@
       border-radius: 6px;
       padding: 7px 10px;
     }
-    .log-box {
-      margin-top: 14px;
-      background: #0b1220;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-family: Consolas, monospace;
-      font-size: 0.82rem;
-      max-height: 180px;
-      overflow: auto;
-      white-space: pre-wrap;
-    }
     .error-msg { color: var(--err); margin-top: 8px; font-size: 0.9rem; }
     .header-actions {
       display: flex;
@@ -249,7 +237,7 @@
 
     <div class="rules-banner" id="rulesBanner">
       <strong>כללי בטיחות מחייבים:</strong>
-      1. <strong>לעולם לא מוחק רשומה</strong> (עדכון בלבד). &nbsp;|&nbsp;
+      1. <strong>לא מוחק רשומה</strong> (עדכון בלבד), למעט "איפוס אמיתי" שנבחר ואושר במפורש (מוחק רק שורות דיווח של ימי העבודה שבדוח). &nbsp;|&nbsp;
       2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).
     </div>
 
@@ -315,7 +303,6 @@
             <tbody id="previewBody"></tbody>
           </table>
         </div>
-        <div class="log-box" id="logBox">מוכן לניתוח דוח נוכחות...</div>
         <div id="priorityLiveWrap" style="margin-top:14px;">
           <h3 id="priorityLiveHeading" style="margin:0 0 8px;font-size:1rem;color:var(--accent);">תצוגת פריוריטי חיה (שקיפות מול המערכת)</h3>
           <div class="table-wrap" style="max-height:240px;">
@@ -345,7 +332,7 @@
         toggle: "English",
         title: "סוכן דיווח שעות לפריוריטי",
         subtitle: "הדבק את דוח הנוכחות החודשי או העלה קובץ — המערכת תאמת ותעדכן את פריוריטי אוטומטית",
-        rules: "<strong>כללי בטיחות מחייבים:</strong> 1. <strong>לעולם לא מוחק רשומה</strong> (עדכון בלבד). &nbsp;|&nbsp; 2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).",
+        rules: "<strong>כללי בטיחות מחייבים:</strong> 1. <strong>לא מוחק רשומה</strong> (עדכון בלבד), למעט \"איפוס אמיתי\" שנבחר ואושר במפורש (מוחק רק שורות דיווח של ימי העבודה שבדוח). &nbsp;|&nbsp; 2. <strong>ימי שישי ושבת אינם ימי עבודה</strong> (מדולגים אוטומטית).",
         inputHeading: "1. קלט דוח נוכחות",
         previewHeading: "2. תצוגה מקדימה וסטטוס ביצוע",
         sampleBtn: "טען דוגמה",
@@ -368,7 +355,7 @@
         toggle: "עברית",
         title: "Priority Attendance Agent",
         subtitle: "Paste your monthly attendance report or upload a file — validate and update Priority automatically",
-        rules: "<strong>Mandatory Safety Rules:</strong> 1. <strong>Never delete records</strong> (update-only). &nbsp;|&nbsp; 2. <strong>Fridays & Saturdays are not work days</strong> (auto-skipped).",
+        rules: "<strong>Mandatory Safety Rules:</strong> 1. <strong>Never deletes records</strong> (update-only), except a \"true reset\" that was chosen and explicitly confirmed (deletes only the report rows of the work days in the report). &nbsp;|&nbsp; 2. <strong>Fridays & Saturdays are not work days</strong> (auto-skipped).",
         inputHeading: "1. Attendance Report Input",
         previewHeading: "2. Validation Preview & Execution Log",
         sampleBtn: "Load Sample",
@@ -476,7 +463,6 @@
           <td>${badge}</td>
         </tr>`;
       }).join("");
-      document.getElementById("logBox").textContent = `Parsed ${data.summary.total_days} days (${data.summary.reportable_days} reportable, ${data.summary.skipped_weekend_days} weekend skipped).`;
     }
 
     let lastAnalysis = null;
@@ -523,7 +509,6 @@
       const text = document.getElementById("reportInput").value;
       const cdp_url = document.getElementById("cdpUrl").value;
       const priority_url = document.getElementById("priorityUrl").value;
-      const logBox = document.getElementById("logBox");
       const btn = document.getElementById("analyzeBtn");
       btn.disabled = true;
       lastAnalysis = null;
@@ -538,7 +523,6 @@
         if (!res.ok || (data.analysis && data.analysis.mode === "error")) {
           const msg = data.error || (data.analysis && data.analysis.error) || "Analysis failed";
           showPriorityAlert("err", msg);
-          logBox.textContent = JSON.stringify(data, null, 2);
           return;
         }
         const a = data.analysis;
@@ -588,7 +572,6 @@
               : "Dates were not visible in the open Priority tab. Open the target month in Priority first."
           );
         }
-        logBox.textContent = JSON.stringify(data, null, 2);
       } catch (err) {
         showPriorityAlert("err", `Network/Server error: ${err}`);
       } finally {
@@ -613,6 +596,7 @@
           <div style="display:flex;flex-direction:column;gap:8px;">
             <button id="umOverwrite" class="danger" style="padding:10px 12px;">${he ? "דרוס הכל לפי הדוח" : "Overwrite everything from the report"}</button>
             <button id="umUpdate" class="primary" style="padding:10px 12px;">${he ? "עדכן רק חסרים/שונים" : "Update only missing / different days"}</button>
+            <button id="umReset" class="danger" style="padding:10px 12px;">${he ? "איפוס אמיתי: מחק שורות דיווח (ימים → 00:00)" : "True reset: delete report rows (days → 00:00)"}</button>
             <button id="umCancel" class="secondary" style="padding:10px 12px;">${he ? "ביטול" : "Cancel"}</button>
           </div>`;
         ov.appendChild(box);
@@ -620,6 +604,12 @@
         const done = v => { ov.remove(); resolve(v); };
         box.querySelector("#umOverwrite").onclick = () => done("overwrite");
         box.querySelector("#umUpdate").onclick = () => done("update");
+        box.querySelector("#umReset").onclick = () => {
+          const warn = he
+            ? "איפוס אמיתי ימחק את שורות הדיווח (תת-הטופס) של כל ימי העבודה שבדוח ויחזיר אותם ל-000:00. הפעולה אינה הפיכה. ימי שישי/שבת ושורות אחרות לא ייגעו. להמשיך?"
+            : "A true reset DELETES the report rows (subform) of every work day in the report and returns them to 000:00. This cannot be undone. Fridays/Saturdays and other rows are not touched. Continue?";
+          if (confirm(warn)) done("reset");
+        };
         box.querySelector("#umCancel").onclick = () => done(null);
         ov.addEventListener("click", e => { if (e.target === ov) done(null); });
       });
@@ -631,12 +621,14 @@
       const priority_url = document.getElementById("priorityUrl").value;
       const dry_run = document.getElementById("dryRun").checked;
       let overwrite = false;
+      let reset = false;
       if (!dry_run) {
         // Live run: ask whether to overwrite every day or only fix what is missing / different.
         const mode = await askUpdateMode();
         if (!mode) return;
         overwrite = mode === "overwrite";
-        if (overwrite) skipPartialConfirm = true;
+        reset = mode === "reset";
+        if (overwrite || reset) skipPartialConfirm = true;
       }
       if (!dry_run && !skipPartialConfirm && lastAnalysis && lastAnalysis.overall_status === "partially_updated") {
         const msg = lang === "he"
@@ -644,19 +636,17 @@
           : `Partial update detected: ${lastAnalysis.already_updated} match, ${lastAnalysis.needs_update} missing, ${lastAnalysis.mismatched || 0} mismatched. Fill/correct them?`;
         if (!confirm(msg)) return;
       }
-      const logBox = document.getElementById("logBox");
       const runBtn = document.getElementById("runBtn");
       runBtn.disabled = true;
       const runMsg = lang === "he"
         ? "מריץ עדכון בפריוריטי... (אם Chrome מבקש אישור Remote Debugging, לחץ Allow ב-Chrome)"
         : "Running Priority update... (if Chrome prompts for Remote Debugging permission, click Allow in Chrome)";
-      logBox.textContent = runMsg;
       showPriorityAlert("info", runMsg);
       try {
         const res = await fetch("/api/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, cdp_url, priority_url, dry_run, overwrite })
+          body: JSON.stringify({ text, cdp_url, priority_url, dry_run, overwrite, reset, approve_delete: reset })
         });
         const rawText = await res.text();
         try {
@@ -678,23 +668,21 @@
             const results = data.execution.results || [];
             const updatedCnt = results.filter(r => r.status === "updated").length;
             const locatedCnt = results.filter(r => r.status === "located").length;
+            const resetCnt = results.filter(r => r.status === "reset_done" || r.status === "already_zero").length;
             const correctedCnt = results.filter(r => r.status === "corrected" || r.status === "overwritten").length;
-            const failedCnt = results.filter(r => r.status === "correction_failed" || r.status === "overwrite_failed").length;
+            const failedCnt = results.filter(r => r.status === "correction_failed" || r.status === "overwrite_failed" || r.status === "reset_failed").length;
             const skippedCnt = results.filter(r => r.status === "already_updated").length;
             const notFoundCnt = results.filter(r => r.status === "not_found" || r.status === "click_error").length + failedCnt;
             const summaryMsg = lang === "he"
-              ? `הסתיים: ${updatedCnt} עודכנו, ${correctedCnt} תוקנו, ${locatedCnt} אותרו, ${skippedCnt} כבר מעודכנים, ${notFoundCnt} לא נמצאו.`
-              : `Finished: ${updatedCnt} updated, ${correctedCnt} corrected, ${locatedCnt} located, ${skippedCnt} already updated, ${notFoundCnt} not found.`;
+              ? `הסתיים: ${resetCnt} אופסו, ${updatedCnt} עודכנו, ${correctedCnt} תוקנו, ${locatedCnt} אותרו, ${skippedCnt} כבר מעודכנים, ${notFoundCnt} לא נמצאו.`
+              : `Finished: ${resetCnt} reset, ${updatedCnt} updated, ${correctedCnt} corrected, ${locatedCnt} located, ${skippedCnt} already updated, ${notFoundCnt} not found.`;
             showPriorityAlert(notFoundCnt > 0 ? "warn" : "ok", summaryMsg);
           }
-          logBox.textContent = JSON.stringify(data, null, 2);
         } catch {
           showPriorityAlert("err", `HTTP ${res.status}: ${rawText}`);
-          logBox.textContent = `HTTP ${res.status}: ${rawText}`;
         }
       } catch (err) {
         showPriorityAlert("err", `Network/Server error: ${err}`);
-        logBox.textContent = `Network/Server error: ${err}`;
       } finally {
         runBtn.disabled = false;
       }
@@ -721,7 +709,6 @@
 
     async function launchChrome(restart = false) {
       const priority_url = document.getElementById("priorityUrl").value;
-      const logBox = document.getElementById("logBox");
       const res = await fetch("/api/launch-chrome", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -733,7 +720,6 @@
           return launchChrome(true);
         }
       }
-      logBox.textContent = JSON.stringify(data, null, 2);
       setTimeout(checkChromeStatus, 1000);
     }
 
@@ -741,8 +727,7 @@
       try {
         await fetch("/api/shutdown", { method: "POST" });
       } catch {}
-      document.getElementById("logBox").textContent =
-        lang === "he" ? "השרת נסגר. ניתן לסגור את הלשונית." : "Server stopped. You may close this tab.";
+      showPriorityAlert("info", lang === "he" ? "השרת נסגר. ניתן לסגור את הלשונית." : "Server stopped. You may close this tab.");
     }
 
     checkChromeStatus();
