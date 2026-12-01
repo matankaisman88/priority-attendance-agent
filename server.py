@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from src.parser import parse_attendance_text, summarize_records
-from src.priority_automator import AutomatorConfig, PriorityAutomator, discover_cdp_url
+from src.priority_automator import AutomatorConfig, PriorityAutomator, _SHARED_CDP_SESSION, discover_cdp_url
 
 ROOT_DIR = Path(__file__).resolve().parent
 UI_FILE = ROOT_DIR / "ui" / "index.html"
@@ -232,6 +232,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/shutdown":
             self._send_json(HTTPStatus.OK, {"status": "shutting_down"})
+            _SHARED_CDP_SESSION.close()
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
 

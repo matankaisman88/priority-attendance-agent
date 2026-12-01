@@ -8,9 +8,10 @@ Safety invariants enforced by this module:
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from src.parser import AttendanceRecord
 
@@ -51,6 +52,68 @@ class AutomatorConfig:
             "חופש.ח": {"mode": "leave", "project": "10600168", "task": "P1600592", "activity": "1", "notes": "_חופשה"},
         }
     )
+
+
+class _PersistentCDPSession:
+    """Keeps a single Playwright CDP connection alive on one dedicated thread.
+
+    Prevents Chrome 136+ from showing repeated 'Allow remote debugging?' prompts
+    across multiple UI actions (analyze -> partial fill -> run).
+    """
+
+    def __init__(self) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cdp-worker")
+        self._pw: Any = None
+        self._browser: Any = None
+        self._endpoint: str | None = None
+
+    def run_with_browser(self, cdp_endpoint: str, fn: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
+        def _task() -> dict[str, Any]:
+            from playwright.sync_api import sync_playwright
+
+            if self._pw is None:
+                self._pw = sync_playwright().start()
+
+            needs_connect = (
+                self._browser is None
+                or self._endpoint != cdp_endpoint
+                or not self._browser.is_connected()
+            )
+            if needs_connect:
+                if self._browser is not None:
+                    try:
+                        self._browser.close()
+                    except Exception:
+                        pass
+                self._browser = self._pw.chromium.connect_over_cdp(cdp_endpoint, timeout=15000)
+                self._endpoint = cdp_endpoint
+
+            return fn(self._browser)
+
+        return self._executor.submit(_task).result()
+
+    def close(self) -> None:
+        def _cleanup() -> None:
+            if self._browser is not None:
+                try:
+                    self._browser.close()
+                except Exception:
+                    pass
+                self._browser = None
+            if self._pw is not None:
+                try:
+                    self._pw.stop()
+                except Exception:
+                    pass
+                self._pw = None
+
+        try:
+            self._executor.submit(_cleanup).result(timeout=3)
+        except Exception:
+            pass
+
+
+_SHARED_CDP_SESSION = _PersistentCDPSession()
 
 
 class PriorityAutomator:
@@ -415,75 +478,77 @@ class PriorityAutomator:
             return {"mode": "error", "error": f"Playwright is not installed: {exc}"}
 
         cdp_endpoint = discover_cdp_url(self.config.cdp_url)
-        try:
-            with sync_playwright() as pw:
-                browser = pw.chromium.connect_over_cdp(cdp_endpoint, timeout=15000)
-                agent_page = self._find_agent_page(browser)
-                priority_page = self._find_priority_page(browser)
-                if priority_page is None:
-                    self._restore_agent_focus(agent_page)
-                    return {
-                        "mode": "error",
-                        "cdp_endpoint": cdp_endpoint,
-                        "error": (
-                            f"No open tab matching {self.config.priority_url_substring!r} found in Chrome. "
-                            "Open Priority and log in first."
-                        ),
-                    }
 
-                try:
-                    # Run silently in the background Priority tab without switching away from the Agent UI
-                    form_open = self._ensure_attendance_form_open(priority_page)
-                    month_visible = self._ensure_month_filtered(priority_page, reportable)
+        def _execute(browser: Any) -> dict[str, Any]:
+            agent_page = self._find_agent_page(browser)
+            priority_page = self._find_priority_page(browser)
+            if priority_page is None:
+                self._restore_agent_focus(agent_page)
+                return {
+                    "mode": "error",
+                    "cdp_endpoint": cdp_endpoint,
+                    "error": (
+                        f"No open tab matching {self.config.priority_url_substring!r} found in Chrome. "
+                        "Open Priority and log in first."
+                    ),
+                }
 
-                    row_cache = self._scan_all_month_rows(priority_page, reportable)
+            try:
+                # Run silently in the background Priority tab without switching away from the Agent UI
+                form_open = self._ensure_attendance_form_open(priority_page)
+                month_visible = self._ensure_month_filtered(priority_page, reportable)
 
-                    already_updated = 0
-                    needs_update = 0
-                    not_visible = 0
-                    pending_dates: list[str] = []
-                    details: list[dict[str, Any]] = []
+                row_cache = self._scan_all_month_rows(priority_page, reportable)
 
-                    for item in reportable:
-                        info = row_cache.get(item["date"], {"status": "not_visible", "row_text": ""})
-                        if info["status"] == "already_updated":
-                            already_updated += 1
-                        elif info["status"] == "needs_update":
-                            needs_update += 1
-                            pending_dates.append(item["date"])
-                        else:
-                            not_visible += 1
-                        details.append({"date": item["date"], **info})
+                already_updated = 0
+                needs_update = 0
+                not_visible = 0
+                pending_dates: list[str] = []
+                details: list[dict[str, Any]] = []
 
-                    total_reportable = len(reportable)
-                    visible_count = already_updated + needs_update
-                    if visible_count > 0 and needs_update == 0 and not_visible == 0:
-                        overall = "already_updated"
-                    elif already_updated > 0 and needs_update == 0 and not_visible > 0:
-                        overall = "partial_scan"
-                    elif already_updated > 0 and needs_update > 0:
-                        overall = "partially_updated"
-                    elif needs_update > 0:
-                        overall = "needs_update"
+                for item in reportable:
+                    info = row_cache.get(item["date"], {"status": "not_visible", "row_text": ""})
+                    if info["status"] == "already_updated":
+                        already_updated += 1
+                    elif info["status"] == "needs_update":
+                        needs_update += 1
+                        pending_dates.append(item["date"])
                     else:
-                        overall = "not_visible"
+                        not_visible += 1
+                    details.append({"date": item["date"], **info})
 
-                    return {
-                        "mode": "analyzed",
-                        "overall_status": overall,
-                        "cdp_endpoint": cdp_endpoint,
-                        "frames_checked": len(self._iter_scopes(priority_page)),
-                        "form_open": form_open,
-                        "month_visible": month_visible,
-                        "total_reportable": total_reportable,
-                        "already_updated": already_updated,
-                        "needs_update": needs_update,
-                        "not_visible": not_visible,
-                        "pending_dates": pending_dates,
-                        "details": details,
-                    }
-                finally:
-                    self._restore_agent_focus(agent_page)
+                total_reportable = len(reportable)
+                visible_count = already_updated + needs_update
+                if visible_count > 0 and needs_update == 0 and not_visible == 0:
+                    overall = "already_updated"
+                elif already_updated > 0 and needs_update == 0 and not_visible > 0:
+                    overall = "partial_scan"
+                elif already_updated > 0 and needs_update > 0:
+                    overall = "partially_updated"
+                elif needs_update > 0:
+                    overall = "needs_update"
+                else:
+                    overall = "not_visible"
+
+                return {
+                    "mode": "analyzed",
+                    "overall_status": overall,
+                    "cdp_endpoint": cdp_endpoint,
+                    "frames_checked": len(self._iter_scopes(priority_page)),
+                    "form_open": form_open,
+                    "month_visible": month_visible,
+                    "total_reportable": total_reportable,
+                    "already_updated": already_updated,
+                    "needs_update": needs_update,
+                    "not_visible": not_visible,
+                    "pending_dates": pending_dates,
+                    "details": details,
+                }
+            finally:
+                self._restore_agent_focus(agent_page)
+
+        try:
+            return _SHARED_CDP_SESSION.run_with_browser(cdp_endpoint, _execute)
         except Exception as exc:
             return {
                 "mode": "error",
@@ -519,105 +584,116 @@ class PriorityAutomator:
             }
 
         cdp_endpoint = discover_cdp_url(self.config.cdp_url)
-        results: list[dict[str, Any]] = []
 
-        try:
-            with sync_playwright() as pw:
-                browser = pw.chromium.connect_over_cdp(cdp_endpoint, timeout=15000)
-                agent_page = self._find_agent_page(browser)
-                priority_page = self._find_priority_page(browser)
+        def _execute(browser: Any) -> dict[str, Any]:
+            results: list[dict[str, Any]] = []
+            agent_page = self._find_agent_page(browser)
+            priority_page = self._find_priority_page(browser)
 
-                if priority_page is None:
-                    self._restore_agent_focus(agent_page)
-                    return {
-                        "mode": "error",
-                        "cdp_endpoint": cdp_endpoint,
-                        "error": (
-                            f"No open tab matching {self.config.priority_url_substring!r} found in Chrome. "
-                            "Open Priority and log in first."
-                        ),
-                    }
+            if priority_page is None:
+                self._restore_agent_focus(agent_page)
+                return {
+                    "mode": "error",
+                    "cdp_endpoint": cdp_endpoint,
+                    "error": (
+                        f"No open tab matching {self.config.priority_url_substring!r} found in Chrome. "
+                        "Open Priority and log in first."
+                    ),
+                }
 
-                try:
-                    reportable = [p for p in plan if p["action"] == "update_only"]
-                    self._ensure_attendance_form_open(priority_page)
-                    self._ensure_month_filtered(priority_page, reportable)
-                    row_cache = self._scan_all_month_rows(priority_page, reportable)
-                    already_updated_count = 0
-                    for item in plan:
-                        if item["action"] == "skip":
-                            results.append({"date": item["date"], "status": "skipped", "reason": item["reason"]})
-                            continue
+            try:
+                reportable = [p for p in plan if p["action"] == "update_only"]
+                self._ensure_attendance_form_open(priority_page)
+                self._ensure_month_filtered(priority_page, reportable)
+                row_cache = self._scan_all_month_rows(priority_page, reportable)
+                for item in plan:
+                    if item["action"] == "skip":
+                        results.append({"date": item["date"], "status": "skipped", "reason": item["reason"]})
+                        continue
 
-                        row_info = row_cache.get(item["date"], {"status": "not_visible", "row_text": ""})
-                        if row_info["status"] == "already_updated":
-                            already_updated_count += 1
-                            results.append(
-                                {
-                                    "date": item["date"],
-                                    "status": "already_updated",
-                                    "row_text": row_info["row_text"],
-                                    "note": "Row already has reported hours in Priority; skipped",
-                                }
-                            )
-                            continue
-
-                        # Locate the date row across Priority frames (handles both <input value="..."> and text cells)
-                        short_no_zero = "/".join(
-                            str(int(p)) if idx < 2 else p for idx, p in enumerate(item["priority_date"].split("/"))
-                        )
-                        date_locator = None
-                        for _scroll_try in range(4):
-                            for scope in self._iter_scopes(priority_page):
-                                for cand in dict.fromkeys([item["priority_date"], short_no_zero]):
-                                    inp_loc = scope.locator(f'input[value="{cand}"]').first
-                                    if inp_loc.count() > 0:
-                                        date_locator = inp_loc
-                                        break
-                                    txt_loc = scope.get_by_text(cand, exact=False).first
-                                    if txt_loc.count() > 0:
-                                        date_locator = txt_loc
-                                        break
-                                if date_locator is not None:
-                                    break
-                            if date_locator is not None:
-                                break
-                            self._scroll_grid_dom(priority_page, to_top=False)
-                            priority_page.wait_for_timeout(250)
-                        if date_locator is None:
-                            results.append(
-                                {
-                                    "date": item["date"],
-                                    "status": "not_found",
-                                    "error": f"Row {item['priority_date']} not visible in current grid",
-                                }
-                            )
-                            continue
-
-                        try:
-                            date_locator.click(timeout=5000)
-                        except Exception as exc:
-                            results.append(
-                                {
-                                    "date": item["date"],
-                                    "status": "click_error",
-                                    "error": str(exc),
-                                }
-                            )
-                            continue
-
-                        priority_page.wait_for_timeout(300)
+                    row_info = row_cache.get(item["date"], {"status": "not_visible", "row_text": ""})
+                    if row_info["status"] == "already_updated":
                         results.append(
                             {
                                 "date": item["date"],
-                                "status": "located",
-                                "entry_time": item["entry_time"],
-                                "exit_time": item["exit_time"],
-                                "note": "Selected row for update (see SKILL.md for full interactive grid navigation)",
+                                "status": "already_updated",
+                                "row_text": row_info["row_text"],
+                                "note": "Row already has reported hours in Priority; skipped",
                             }
                         )
-                finally:
-                    self._restore_agent_focus(agent_page)
+                        continue
+
+                    # Locate the date row across Priority frames (handles both <input value="..."> and text cells)
+                    short_no_zero = "/".join(
+                        str(int(p)) if idx < 2 else p for idx, p in enumerate(item["priority_date"].split("/"))
+                    )
+                    date_locator = None
+                    for _scroll_try in range(4):
+                        for scope in self._iter_scopes(priority_page):
+                            for cand in dict.fromkeys([item["priority_date"], short_no_zero]):
+                                inp_loc = scope.locator(f'input[value="{cand}"]').first
+                                if inp_loc.count() > 0:
+                                    date_locator = inp_loc
+                                    break
+                                txt_loc = scope.get_by_text(cand, exact=False).first
+                                if txt_loc.count() > 0:
+                                    date_locator = txt_loc
+                                    break
+                            if date_locator is not None:
+                                break
+                        if date_locator is not None:
+                            break
+                        self._scroll_grid_dom(priority_page, to_top=False)
+                        priority_page.wait_for_timeout(250)
+                    if date_locator is None:
+                        results.append(
+                            {
+                                "date": item["date"],
+                                "status": "not_found",
+                                "error": f"Row {item['priority_date']} not visible in current grid",
+                            }
+                        )
+                        continue
+
+                    try:
+                        date_locator.click(timeout=5000)
+                    except Exception as exc:
+                        results.append(
+                            {
+                                "date": item["date"],
+                                "status": "click_error",
+                                "error": str(exc),
+                            }
+                        )
+                        continue
+
+                    priority_page.wait_for_timeout(300)
+                    results.append(
+                        {
+                            "date": item["date"],
+                            "status": "located",
+                            "entry_time": item["entry_time"],
+                            "exit_time": item["exit_time"],
+                            "note": "Selected row for update (see SKILL.md for full interactive grid navigation)",
+                        }
+                    )
+
+                live_details = [
+                    {"date": p["date"], **row_cache.get(p["date"], {"status": "not_visible", "row_text": ""})}
+                    for p in reportable
+                ]
+                return {
+                    "mode": "live",
+                    "cdp_endpoint": cdp_endpoint,
+                    "delete_allowed": self.DELETE_ALLOWED,
+                    "details": live_details,
+                    "results": results,
+                }
+            finally:
+                self._restore_agent_focus(agent_page)
+
+        try:
+            return _SHARED_CDP_SESSION.run_with_browser(cdp_endpoint, _execute)
         except Exception as exc:
             return {
                 "mode": "error",
@@ -628,15 +704,3 @@ class PriorityAutomator:
                     f"(details: {exc})"
                 ),
             }
-
-        live_details = [
-            {"date": p["date"], **row_cache.get(p["date"], {"status": "not_visible", "row_text": ""})}
-            for p in reportable
-        ]
-        return {
-            "mode": "live",
-            "cdp_endpoint": cdp_endpoint,
-            "delete_allowed": self.DELETE_ALLOWED,
-            "details": live_details,
-            "results": results,
-        }
