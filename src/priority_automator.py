@@ -1670,8 +1670,8 @@ class PriorityAutomator:
             for attempt_val in (val, val.replace(":", "")):
                 priority_page.keyboard.press("Control+A")
                 priority_page.keyboard.press("Backspace")
-                priority_page.keyboard.type(attempt_val, delay=15)
-                priority_page.wait_for_timeout(120)
+                priority_page.keyboard.type(attempt_val, delay=8)
+                priority_page.wait_for_timeout(60)
                 cur_val = scope.evaluate(
                     "() => (document.activeElement && 'value' in document.activeElement) ? String(document.activeElement.value).trim() : ''"
                 )
@@ -1680,7 +1680,7 @@ class PriorityAutomator:
         else:
             priority_page.keyboard.press("Control+A")
             priority_page.keyboard.press("Backspace")
-            priority_page.keyboard.type(val, delay=12)
+            priority_page.keyboard.type(val, delay=8)
 
     def _active_input_aligned_with_header(self, scope: Any, label: str) -> bool:
         """True if the focused <input> sits horizontally under the subform column header `label`."""
@@ -1970,31 +1970,40 @@ class PriorityAutomator:
 
         typed: list[str] = []
         # (label, value, press Tab after typing to commit / accept the lookup)
-        for label, val, tab in (("עד שעה", exit_t, True), ("לקוח", customer, True), ("פרויקט", task, True), ("פעילות", activity, False)):
+        steps = (("עד שעה", exit_t, True), ("לקוח", customer, True), ("פרויקט", task, True), ("פעילות", activity, False))
+        for idx, (label, val, tab) in enumerate(steps):
             note = type_under(label, val, typed)
             if note:
                 return note
             if tab:
                 priority_page.keyboard.press("Tab")
-                priority_page.wait_for_timeout(150)
+                # Poll (50 ms steps, max ~500 ms) until focus reached the next column; type_under re-clicks if not.
+                next_label = steps[idx + 1][0]
+                for _poll in range(10):
+                    priority_page.wait_for_timeout(50)
+                    if self._active_under_header(next_label, priority_page) is not None:
+                        break
             popup_msg = self._dismiss_priority_modal_if_any(priority_page)
             if popup_msg:
                 return abort(f"Priority popup after {label}: {popup_msg[:140]}", typed)
 
         # Back to the start time (same row: no validation yet).
-        priority_page.wait_for_timeout(250)  # let the activity lookup list close
+        priority_page.wait_for_timeout(120)  # let the activity lookup list close
         note = type_under("משעה", entry_t, typed)
         if note:
             return note
         priority_page.keyboard.press("Tab")
-        priority_page.wait_for_timeout(150)
+        priority_page.wait_for_timeout(80)
         popup_msg = self._dismiss_priority_modal_if_any(priority_page)
         if popup_msg:
             return abort(f"Priority popup after משעה: {popup_msg[:140]}", typed)
 
         priority_page.keyboard.press("ArrowDown")  # saves the row
-        priority_page.wait_for_timeout(700)
+        priority_page.wait_for_timeout(300)
         popup = self._dismiss_priority_modal_if_any(priority_page)
+        if not popup:
+            priority_page.wait_for_timeout(250)  # a rejection popup can arrive late: check once more
+            popup = self._dismiss_priority_modal_if_any(priority_page)
         if popup:
             # Priority rejected the row (e.g. business rule 5407: activity is mandatory). Never leave the broken
             # draft behind: it would re-trigger the error on every following action. Revert it.
