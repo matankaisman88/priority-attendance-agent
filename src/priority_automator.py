@@ -301,6 +301,30 @@ class PriorityAutomator:
             "row_text": normalized,
         }
 
+    def _scroll_grid_to_top(self, priority_page: Any) -> None:
+        """Focus the Priority grid and scroll to the top of the month before scanning."""
+        # Click inside the grid (first visible date or gridcell) so keyboard PageUp/Home targets the subform
+        for scope in self._iter_scopes(priority_page):
+            try:
+                cell = scope.locator('[role="gridcell"], td input, tr input').first
+                if cell.count() > 0 and cell.is_visible(timeout=500):
+                    cell.click(timeout=1000)
+                    break
+            except Exception:
+                continue
+
+        for _ in range(5):
+            try:
+                priority_page.keyboard.press("PageUp")
+                priority_page.wait_for_timeout(180)
+            except Exception:
+                break
+        try:
+            priority_page.keyboard.press("Control+Home")
+            priority_page.wait_for_timeout(300)
+        except Exception:
+            pass
+
     def analyze_priority(self, records: list[AttendanceRecord]) -> dict[str, Any]:
         """Connect to Chrome Priority tab, navigate/filter to the month, and check if already updated."""
         plan = self._build_plan(records)
@@ -332,9 +356,12 @@ class PriorityAutomator:
                     form_open = self._ensure_attendance_form_open(priority_page)
                     month_visible = self._ensure_month_filtered(priority_page, reportable)
 
-                    # Scan virtualized grid across multiple PageDown steps so off-screen days are also checked
+                    # Always scroll to the top of the month first so we see the full picture
+                    self._scroll_grid_to_top(priority_page)
+
+                    # Scan virtualized grid across PageDown steps so the entire month is checked
                     row_cache: dict[str, dict[str, Any]] = {}
-                    for step in range(4):
+                    for step in range(6):
                         for item in reportable:
                             d = item["date"]
                             if d in row_cache and row_cache[d]["status"] != "not_visible":
@@ -342,13 +369,14 @@ class PriorityAutomator:
                             row_cache[d] = self._inspect_row_status(priority_page, item["priority_date"])
                         if all(row_cache.get(p["date"], {}).get("status") != "not_visible" for p in reportable):
                             break
-                        if step < 3:
+                        if step < 5:
                             priority_page.keyboard.press("PageDown")
-                            priority_page.wait_for_timeout(400)
+                            priority_page.wait_for_timeout(350)
 
                     already_updated = 0
                     needs_update = 0
                     not_visible = 0
+                    pending_dates: list[str] = []
                     details: list[dict[str, Any]] = []
 
                     for item in reportable:
@@ -357,6 +385,7 @@ class PriorityAutomator:
                             already_updated += 1
                         elif info["status"] == "needs_update":
                             needs_update += 1
+                            pending_dates.append(item["date"])
                         else:
                             not_visible += 1
                         details.append({"date": item["date"], **info})
@@ -383,6 +412,7 @@ class PriorityAutomator:
                         "already_updated": already_updated,
                         "needs_update": needs_update,
                         "not_visible": not_visible,
+                        "pending_dates": pending_dates,
                         "details": details,
                     }
                 finally:

@@ -462,10 +462,17 @@
       document.getElementById("logBox").textContent = `Parsed ${data.summary.total_days} days (${data.summary.reportable_days} reportable, ${data.summary.skipped_weekend_days} weekend skipped).`;
     }
 
-    function showPriorityAlert(type, message) {
+    let lastAnalysis = null;
+
+    function showPriorityAlert(type, message, actionHtml = "") {
       const el = document.getElementById("priorityAlert");
       el.className = `priority-alert ${type}`;
-      el.textContent = message;
+      el.innerHTML = `<span>${message}</span>${actionHtml ? `<div style="margin-top:8px;">${actionHtml}</div>` : ""}`;
+    }
+
+    function runPartialFill() {
+      document.getElementById("dryRun").checked = false;
+      runAutomation(true);
     }
 
     async function analyzePriority() {
@@ -475,7 +482,8 @@
       const logBox = document.getElementById("logBox");
       const btn = document.getElementById("analyzeBtn");
       btn.disabled = true;
-      showPriorityAlert("info", lang === "he" ? "בודק את טבלת פריוריטי..." : "Inspecting Priority grid...");
+      lastAnalysis = null;
+      showPriorityAlert("info", lang === "he" ? "גולל לתחילת החודש ובודק את כל טבלת פריוריטי..." : "Scrolling to top of month and inspecting full Priority grid...");
       try {
         const res = await fetch("/api/analyze-priority", {
           method: "POST",
@@ -490,6 +498,7 @@
           return;
         }
         const a = data.analysis;
+        lastAnalysis = a;
         if (a.overall_status === "already_updated") {
           showPriorityAlert(
             "ok",
@@ -498,11 +507,18 @@
               : `This month is already updated in Priority! (${a.already_updated} of ${a.total_reportable} work days already reported)`
           );
         } else if (a.overall_status === "partially_updated") {
+          const pendingList = (a.pending_dates || []).join(", ");
+          const actionBtn = `<button class="primary" onclick="runPartialFill()">${
+            lang === "he"
+              ? `בצע מילוי חלקי (${a.needs_update} ימים חסרים בלבד)`
+              : `Run Partial Fill (${a.needs_update} missing days only)`
+          }</button>`;
           showPriorityAlert(
             "warn",
             lang === "he"
-              ? `החודש מעודכן חלקית בפריוריטי: ${a.already_updated} ימים כבר מעודכנים, ${a.needs_update} ימים ממתינים לעדכון.`
-              : `Partially updated in Priority: ${a.already_updated} days already reported, ${a.needs_update} days pending.`
+              ? `החודש מעודכן חלקית בפריוריטי: ${a.already_updated} ימים כבר מעודכנים, ${a.needs_update} ימים חסרים (${pendingList}). האם לבצע מילוי חלקי לימים החסרים בלבד?`
+              : `Partially updated in Priority: ${a.already_updated} days reported, ${a.needs_update} missing (${pendingList}). Fill missing days only?`,
+            actionBtn
           );
         } else if (a.overall_status === "needs_update") {
           showPriorityAlert(
@@ -527,11 +543,17 @@
       }
     }
 
-    async function runAutomation() {
+    async function runAutomation(skipPartialConfirm = false) {
       const text = document.getElementById("reportInput").value;
       const cdp_url = document.getElementById("cdpUrl").value;
       const priority_url = document.getElementById("priorityUrl").value;
       const dry_run = document.getElementById("dryRun").checked;
+      if (!dry_run && !skipPartialConfirm && lastAnalysis && lastAnalysis.overall_status === "partially_updated") {
+        const msg = lang === "he"
+          ? `נמצא מילוי חלקי: ${lastAnalysis.already_updated} ימים כבר מעודכנים ו-${lastAnalysis.needs_update} ימים חסרים. לבצע מילוי חלקי לימים החסרים בלבד?`
+          : `Partial update detected: ${lastAnalysis.already_updated} already updated, ${lastAnalysis.needs_update} missing. Fill only the missing days?`;
+        if (!confirm(msg)) return;
+      }
       const logBox = document.getElementById("logBox");
       const runBtn = document.getElementById("runBtn");
       runBtn.disabled = true;
