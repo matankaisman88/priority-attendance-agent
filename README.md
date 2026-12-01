@@ -33,7 +33,8 @@ flowchart LR
 priority-attendance-agent/
 ├── README.md                  # English documentation
 ├── README.he.md               # Hebrew documentation (תיעוד בעברית)
-├── setup.bat                  # One-click Windows setup (PowerShell policy, .venv, deps, Playwright, Chrome CDP)
+├── setup.bat                  # One-click Windows setup (PowerShell policy, .venv, deps, Playwright, Chrome CDP, Desktop shortcut)
+├── Priority Attendance.vbs    # Silent no-terminal launcher (starts Web UI in background via pythonw.exe)
 ├── requirements.txt           # Python dependencies (playwright, pytest)
 ├── server.py                  # Local Web UI + REST API server
 ├── cli.py                     # Command-line runner
@@ -53,15 +54,23 @@ priority-attendance-agent/
 
 ---
 
+## Interface Preview
+
+### Hebrew UI (RTL)
+![Priority Attendance Agent - Hebrew UI](./docs/ui-he.png)
+
+### English UI (LTR)
+![Priority Attendance Agent - English UI](./docs/ui-en.png)
+
+---
+
 ## Quick Start
 
-### One-Click Setup (Recommended for Windows)
+### One-Click Setup & No-Terminal Launch (Recommended for Windows)
 
-Run the all-in-one setup script (double-click or run from terminal):
-
-```powershell
-.\setup.bat
-```
+1. Run `.\setup.bat` once (creates `.venv`, installs dependencies + Playwright, checks Chrome CDP, creates a **Priority Attendance** shortcut on your Desktop, and opens the UI without a terminal).
+2. Afterwards, double-click **`Priority Attendance.vbs`** (or the Desktop shortcut) anytime to open the Web UI silently with **zero terminal window**.
+3. Inside the UI, click **Open / Connect Chrome** if Chrome isn't connected yet, and click **Stop Server** when you're done.
 
 The script automatically handles everything:
 - Configures PowerShell execution policy (`RemoteSigned` for `CurrentUser`) so `.venv\Scripts\activate` works.

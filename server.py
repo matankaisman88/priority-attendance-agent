@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,10 +16,55 @@ from pathlib import Path
 from typing import Any
 
 from src.parser import parse_attendance_text, summarize_records
-from src.priority_automator import AutomatorConfig, PriorityAutomator
+from src.priority_automator import AutomatorConfig, PriorityAutomator, discover_cdp_url
 
 ROOT_DIR = Path(__file__).resolve().parent
 UI_FILE = ROOT_DIR / "ui" / "index.html"
+
+
+def _find_chrome_exe() -> str | None:
+    candidates = [
+        Path(os.environ.get("ProgramFiles", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(os.environ.get("ProgramFiles(x86)", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def _check_chrome_cdp(cdp_url: str = "http://localhost:9222") -> dict[str, Any]:
+    resolved = discover_cdp_url(cdp_url)
+    check_url = resolved.rstrip("/") + "/json/version"
+    try:
+        with urllib.request.urlopen(check_url, timeout=1.5) as resp:
+            if resp.status == 200:
+                return {"connected": True, "cdp_url": resolved}
+    except Exception:
+        pass
+
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    port_file = Path(local_app_data) / "Google" / "Chrome" / "User Data" / "DevToolsActivePort"
+    if local_app_data and port_file.is_file():
+        return {"connected": True, "cdp_url": resolved}
+
+    return {"connected": False, "cdp_url": resolved}
+
+
+def _is_chrome_running() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        out = subprocess.check_output(
+            ["tasklist", "/FI", "IMAGENAME eq chrome.exe"],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            text=True,
+            errors="ignore",
+        )
+        return "chrome.exe" in out.lower()
+    except Exception:
+        return False
 
 
 class AttendanceHandler(BaseHTTPRequestHandler):
@@ -45,6 +95,10 @@ class AttendanceHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/health":
             self._send_json(HTTPStatus.OK, {"status": "ok"})
+            return
+
+        if self.path == "/api/chrome-status":
+            self._send_json(HTTPStatus.OK, _check_chrome_cdp())
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
@@ -101,6 +155,57 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if self.path == "/api/launch-chrome":
+            priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()
+            restart = bool(data.get("restart", False))
+            status = _check_chrome_cdp()
+            if status["connected"]:
+                self._send_json(HTTPStatus.OK, {"status": "already_connected", **status})
+                return
+
+            chrome_exe = _find_chrome_exe()
+            if not chrome_exe:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Google Chrome not found"})
+                return
+
+            if _is_chrome_running() and not restart:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "status": "needs_restart_or_manual",
+                        "message": "Chrome is already running without Remote Debugging.",
+                    },
+                )
+                return
+
+            if restart and _is_chrome_running() and os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", "chrome.exe"],
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    check=False,
+                )
+                time.sleep(1.5)
+
+            creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            subprocess.Popen(
+                [
+                    chrome_exe,
+                    "--remote-debugging-port=9222",
+                    priority_url,
+                    "chrome://inspect/#remote-debugging",
+                ],
+                creationflags=creationflags,
+            )
+            time.sleep(1.5)
+            new_status = _check_chrome_cdp()
+            self._send_json(HTTPStatus.OK, {"status": "launched", **new_status})
+            return
+
+        if self.path == "/api/shutdown":
+            self._send_json(HTTPStatus.OK, {"status": "shutting_down"})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -111,8 +216,15 @@ class AttendanceHandler(BaseHTTPRequestHandler):
 def main() -> None:
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8765"))
-    server = ThreadingHTTPServer((host, port), AttendanceHandler)
     url = f"http://{host}:{port}"
+    try:
+        server = ThreadingHTTPServer((host, port), AttendanceHandler)
+    except OSError:
+        # Already running: just open the browser to the existing UI and exit cleanly
+        if os.environ.get("NO_BROWSER") != "1":
+            webbrowser.open(url)
+        return
+
     print(f"Priority Attendance Agent UI running at {url}")
     if os.environ.get("NO_BROWSER") != "1":
         webbrowser.open(url)

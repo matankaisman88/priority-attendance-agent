@@ -33,7 +33,8 @@ flowchart LR
 priority-attendance-agent/
 ├── README.md                  # תיעוד באנגלית
 ├── README.he.md               # תיעוד בעברית
-├── setup.bat                  # התקנה אוטומטית (PowerShell, .venv, תלויות, Playwright, הרשאות Chrome)
+├── setup.bat                  # התקנה אוטומטית (PowerShell, .venv, תלויות, Playwright, הרשאות Chrome, קיצור דרך בשולחן העבודה)
+├── Priority Attendance.vbs    # הפעלה שקטה ללא טרמינל (מריץ את הממשק ברקע דרך pythonw.exe)
 ├── requirements.txt           # תלויות פייתון (playwright, pytest)
 ├── server.py                  # שרת ממשק העובד ו-API מקומי
 ├── cli.py                     # הרצה משורת הפקודה
@@ -53,15 +54,23 @@ priority-attendance-agent/
 
 ---
 
+## תצוגת הממשק (צילומי מסך)
+
+### ממשק בעברית (RTL)
+![סוכן דיווח שעות לפריוריטי - ממשק בעברית](./docs/ui-he.png)
+
+### ממשק באנגלית (LTR)
+![Priority Attendance Agent - English UI](./docs/ui-en.png)
+
+---
+
 ## הפעלה מהירה
 
-### התקנה והגדרה אוטומטית (מומלץ ל-Windows)
+### התקנה והפעלה ללא טרמינל (מומלץ ל-Windows)
 
-הריצו את קובץ ההתקנה האחת (בלחיצה כפולה או מהטרמינל):
-
-```powershell
-.\setup.bat
-```
+1. הריצו את `.\setup.bat` פעם אחת (יוצר `.venv`, מתקין תלויות ו-Playwright, בודק Chrome CDP, יוצר קיצור דרך **Priority Attendance** בשולחן העבודה ופותח את הממשק ללא טרמינל).
+2. לאחר מכן, לחיצה כפולה על **`Priority Attendance.vbs`** (או על קיצור הדרך בשולחן העבודה) תפתח את הממשק ישירות בדפדפן **בלי שום חלון טרמינל**.
+3. בתוך הממשק עצמו יש כפתור **פתח / חבר Chrome לפריוריטי** לחיבור מהיר וכפתור **סגור שרת** לסגירה נקייה.
 
 הסקריפט מטפל באופן אוטומטי בכל הדרישות:
 - מתקן את הרשאות PowerShell (`RemoteSigned` למשתמש הנוכחי) כדי ש-`.venv\Scripts\activate` יעבוד.

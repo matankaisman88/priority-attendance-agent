@@ -176,6 +176,48 @@
       white-space: pre-wrap;
     }
     .error-msg { color: var(--err); margin-top: 8px; font-size: 0.9rem; }
+    .header-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .status-pill.ok { border-color: rgba(34, 197, 94, 0.5); color: #86efac; background: rgba(34, 197, 94, 0.12); }
+    .status-pill.warn { border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; background: rgba(245, 158, 11, 0.12); }
+    button.danger {
+      background: rgba(239, 68, 68, 0.15);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button.danger:hover { background: rgba(239, 68, 68, 0.25); }
+    details.adv-settings {
+      margin-top: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+    }
+    details.adv-settings summary {
+      cursor: pointer;
+      font-size: 0.86rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -185,7 +227,12 @@
         <h1 id="title">סוכן דיווח שעות לפריוריטי</h1>
         <div class="subtitle" id="subtitle">הדבק את דוח הנוכחות החודשי או העלה קובץ — המערכת תאמת ותעדכן את פריוריטי אוטומטית</div>
       </div>
-      <button class="lang-btn" id="langToggle" onclick="toggleLang()">English</button>
+      <div class="header-actions">
+        <span class="status-pill warn" id="chromeStatus">בודק חיבור Chrome...</span>
+        <button class="secondary" id="launchChromeBtn" onclick="launchChrome()">פתח / חבר Chrome לפריוריטי</button>
+        <button class="lang-btn" id="langToggle" onclick="toggleLang()">English</button>
+        <button class="danger" id="shutdownBtn" onclick="shutdownServer()">סגור שרת</button>
+      </div>
     </header>
 
     <div class="rules-banner" id="rulesBanner">
@@ -208,16 +255,19 @@
         </div>
         <div id="parseError" class="error-msg"></div>
 
-        <div class="settings">
-          <div>
-            <label for="cdpUrl">Chrome CDP URL</label>
-            <input type="text" id="cdpUrl" value="http://localhost:9222" />
+        <details class="adv-settings">
+          <summary id="advSummary">הגדרות מתקדמות (Chrome CDP / URL)</summary>
+          <div class="settings">
+            <div>
+              <label for="cdpUrl">Chrome CDP URL</label>
+              <input type="text" id="cdpUrl" value="http://localhost:9222" />
+            </div>
+            <div>
+              <label for="priorityUrl">Priority URL</label>
+              <input type="text" id="priorityUrl" value="https://priority.aman.co.il" />
+            </div>
           </div>
-          <div>
-            <label for="priorityUrl">Priority URL</label>
-            <input type="text" id="priorityUrl" value="https://priority.aman.co.il" />
-          </div>
-        </div>
+        </details>
         <div class="toolbar">
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
             <input type="checkbox" id="dryRun" checked />
@@ -273,7 +323,13 @@
         dryRunLbl: "הרצת בדיקה בלבד (Dry Run - ללא שינוי בפריוריטי)",
         runBtn: "הפעל עדכון בפריוריטי",
         lTotal: 'סה"כ ימים', lReport: "ימים לדיווח", lSkip: "שישי/שבת (דילוג)", lHours: 'סה"כ שעות',
-        actReport: "ידווח", actSkip: "דילוג (סופ\"ש)", actWarn: "חסרות שעות"
+        actReport: "ידווח", actSkip: "דילוג (סופ\"ש)", actWarn: "חסרות שעות",
+        chromeOk: "Chrome מחובר לפריוריטי ✅",
+        chromeOff: "Chrome לא מחובר ⚠️",
+        launchChromeBtn: "פתח / חבר Chrome לפריוריטי",
+        shutdownBtn: "סגור שרת",
+        advSummary: "הגדרות מתקדמות (Chrome CDP / URL)",
+        restartConfirm: "Chrome כבר פתוח ללא מצב חיבור (Remote Debugging). לסגור ולפתוח מחדש את Chrome עם חיבור אוטומטי?"
       },
       en: {
         dir: "ltr",
@@ -289,7 +345,13 @@
         dryRunLbl: "Dry Run only (no changes in Priority)",
         runBtn: "Run Priority Update",
         lTotal: "Total Days", lReport: "Days to Report", lSkip: "Weekend Skipped", lHours: "Total Hours",
-        actReport: "Report", actSkip: "Skip (Weekend)", actWarn: "Missing Times"
+        actReport: "Report", actSkip: "Skip (Weekend)", actWarn: "Missing Times",
+        chromeOk: "Chrome Connected ✅",
+        chromeOff: "Chrome Not Connected ⚠️",
+        launchChromeBtn: "Open / Connect Chrome",
+        shutdownBtn: "Stop Server",
+        advSummary: "Advanced Settings (Chrome CDP / URL)",
+        restartConfirm: "Chrome is already running without Remote Debugging. Close and relaunch Chrome with debugging enabled?"
       }
     };
 
@@ -313,6 +375,10 @@
       document.getElementById("lReport").textContent = t.lReport;
       document.getElementById("lSkip").textContent = t.lSkip;
       document.getElementById("lHours").textContent = t.lHours;
+      document.getElementById("launchChromeBtn").textContent = t.launchChromeBtn;
+      document.getElementById("shutdownBtn").textContent = t.shutdownBtn;
+      document.getElementById("advSummary").textContent = t.advSummary;
+      checkChromeStatus();
       if (document.getElementById("reportInput").value.trim()) parseReport();
     }
 
@@ -394,6 +460,54 @@
       const data = await res.json();
       logBox.textContent = JSON.stringify(data, null, 2);
     }
+
+    async function checkChromeStatus() {
+      const pill = document.getElementById("chromeStatus");
+      const t = i18n[lang];
+      try {
+        const res = await fetch("/api/chrome-status");
+        const data = await res.json();
+        if (data.connected) {
+          pill.textContent = t.chromeOk;
+          pill.className = "status-pill ok";
+        } else {
+          pill.textContent = t.chromeOff;
+          pill.className = "status-pill warn";
+        }
+      } catch {
+        pill.textContent = t.chromeOff;
+        pill.className = "status-pill warn";
+      }
+    }
+
+    async function launchChrome(restart = false) {
+      const priority_url = document.getElementById("priorityUrl").value;
+      const logBox = document.getElementById("logBox");
+      const res = await fetch("/api/launch-chrome", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ priority_url, restart })
+      });
+      const data = await res.json();
+      if (data.status === "needs_restart_or_manual") {
+        if (confirm(i18n[lang].restartConfirm)) {
+          return launchChrome(true);
+        }
+      }
+      logBox.textContent = JSON.stringify(data, null, 2);
+      setTimeout(checkChromeStatus, 1000);
+    }
+
+    async function shutdownServer() {
+      try {
+        await fetch("/api/shutdown", { method: "POST" });
+      } catch {}
+      document.getElementById("logBox").textContent =
+        lang === "he" ? "השרת נסגר. ניתן לסגור את הלשונית." : "Server stopped. You may close this tab.";
+    }
+
+    checkChromeStatus();
+    setInterval(checkChromeStatus, 5000);
   </script>
 </body>
 </html>
