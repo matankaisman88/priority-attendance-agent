@@ -612,11 +612,13 @@ class PriorityAutomator:
             ("פרויקט", task),
             ("פעילות", activity),
         ]
-        filled: list[str] = []
+        filled_map: dict[str, str] = {}
 
-        # Strategy 1: aria-label / placeholder match
+        # Strategy 1: aria-label / placeholder match (do NOT return early if only 1 field matched!)
         for scope in self._iter_scopes(priority_page):
             for label, val in targets:
+                if label in filled_map:
+                    continue
                 sel = f'input[aria-label*="{label}"], input[placeholder*="{label}"]'
                 try:
                     inp = scope.locator(sel).last
@@ -624,79 +626,87 @@ class PriorityAutomator:
                         inp.click(timeout=1000)
                         inp.fill(val)
                         inp.press("Tab")
-                        filled.append(f"{label}={val}")
+                        filled_map[label] = val
                 except Exception:
                     continue
-            if filled:
-                try:
-                    priority_page.keyboard.press("ArrowDown")
-                    priority_page.wait_for_timeout(400)
-                except Exception:
-                    pass
-                return f"Filled: {', '.join(filled)}"
 
-        # Strategy 2: Map column headers (th / [role="columnheader"]) in the subform grid to cells
-        for scope in self._iter_scopes(priority_page):
-            try:
-                tagged = scope.evaluate(
-                    """(labels) => {
-                        document.querySelectorAll('[data-subform-field]').forEach(e => e.removeAttribute('data-subform-field'));
-                        const grids = document.querySelectorAll('table, [role="grid"]');
-                        const foundLabels = [];
-                        for (const grid of grids) {
-                            const headers = Array.from(grid.querySelectorAll('th, [role="columnheader"]'));
-                            const colMap = {};
-                            headers.forEach((th, idx) => {
-                                const txt = (th.innerText || '').trim();
-                                for (const lbl of labels) {
-                                    if (txt.includes(lbl) && !(lbl in colMap)) {
-                                        colMap[lbl] = idx;
-                                    }
-                                }
-                            });
-                            if ('משעה' in colMap || 'עד שעה' in colMap) {
-                                const rows = Array.from(grid.querySelectorAll('tbody tr, [role="row"]'))
-                                    .filter(r => r.querySelectorAll('td, [role="gridcell"]').length > 2);
-                                const targetRow = rows[rows.length - 1];
-                                if (targetRow) {
-                                    const cells = Array.from(targetRow.querySelectorAll('td, [role="gridcell"]'));
-                                    for (const [lbl, idx] of Object.entries(colMap)) {
-                                        const cell = cells[idx];
-                                        if (cell) {
-                                            const target = cell.querySelector('input, textarea') || cell;
-                                            target.setAttribute('data-subform-field', lbl);
-                                            foundLabels.push(lbl);
+        # Strategy 2: Map column headers (th / [role="columnheader"]) in the subform grid for any remaining fields
+        remaining_labels = [lbl for lbl, _ in targets if lbl not in filled_map]
+        seen_headers: list[str] = []
+        if remaining_labels:
+            for scope in self._iter_scopes(priority_page):
+                try:
+                    tagged = scope.evaluate(
+                        """(labels) => {
+                            document.querySelectorAll('[data-subform-field]').forEach(e => e.removeAttribute('data-subform-field'));
+                            const grids = document.querySelectorAll('table, [role="grid"]');
+                            const foundLabels = [];
+                            for (const grid of grids) {
+                                const headers = Array.from(grid.querySelectorAll('th, [role="columnheader"]'));
+                                const colMap = {};
+                                headers.forEach((th, idx) => {
+                                    const txt = (th.innerText || '').trim();
+                                    for (const lbl of labels) {
+                                        if (txt.includes(lbl) && !(lbl in colMap)) {
+                                            colMap[lbl] = idx;
                                         }
                                     }
-                                    if (foundLabels.length) return { found: foundLabels, headers: headers.map(h => (h.innerText || '').trim()).filter(Boolean) };
+                                });
+                                if ('משעה' in colMap || 'עד שעה' in colMap || 'לקוח' in colMap) {
+                                    const rows = Array.from(grid.querySelectorAll('tbody tr, [role="row"]'))
+                                        .filter(r => r.querySelectorAll('td, [role="gridcell"]').length > 2);
+                                    const targetRow = rows[rows.length - 1];
+                                    if (targetRow) {
+                                        const cells = Array.from(targetRow.querySelectorAll('td, [role="gridcell"]'));
+                                        for (const [lbl, idx] of Object.entries(colMap)) {
+                                            const cell = cells[idx];
+                                            if (cell) {
+                                                const target = cell.querySelector('input, textarea') || cell;
+                                                target.setAttribute('data-subform-field', lbl);
+                                                foundLabels.push(lbl);
+                                            }
+                                        }
+                                        if (foundLabels.length) {
+                                            return { found: foundLabels, headers: headers.map(h => (h.innerText || '').trim()).filter(Boolean) };
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        const allHeaders = Array.from(document.querySelectorAll('th, [role="columnheader"]'))
-                            .map(h => (h.innerText || '').trim()).filter(Boolean);
-                        return { found: [], headers: allHeaders.slice(0, 30) };
-                    }""",
-                    [lbl for lbl, _ in targets],
-                )
-                if tagged and tagged.get("found"):
-                    for label, val in targets:
-                        if label in tagged["found"]:
-                            loc = scope.locator(f'[data-subform-field="{label}"]').first
-                            loc.click(timeout=1000)
-                            if loc.evaluate("el => el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'"):
-                                loc.fill(val)
-                            else:
-                                priority_page.keyboard.type(val)
-                            priority_page.keyboard.press("Tab")
-                            filled.append(f"{label}={val}")
-                    priority_page.keyboard.press("ArrowDown")
-                    priority_page.wait_for_timeout(400)
-                    return f"Filled: {', '.join(filled)}"
-                elif tagged and tagged.get("headers"):
-                    return f"Selected row (subform headers seen: {', '.join(tagged['headers'][:15])})"
-            except Exception:
-                continue
+                            const allHeaders = Array.from(document.querySelectorAll('th, [role="columnheader"]'))
+                                .map(h => (h.innerText || '').trim()).filter(Boolean);
+                            return { found: [], headers: allHeaders.slice(0, 30) };
+                        }""",
+                        remaining_labels,
+                    )
+                    if tagged and tagged.get("headers"):
+                        seen_headers.extend(tagged["headers"])
+                    if tagged and tagged.get("found"):
+                        for label, val in targets:
+                            if label in tagged["found"] and label not in filled_map:
+                                loc = scope.locator(f'[data-subform-field="{label}"]').first
+                                loc.click(timeout=1000)
+                                if loc.evaluate("el => el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'"):
+                                    loc.fill(val)
+                                else:
+                                    priority_page.keyboard.type(val)
+                                priority_page.keyboard.press("Tab")
+                                filled_map[label] = val
+                except Exception:
+                    continue
 
+        if filled_map:
+            try:
+                priority_page.keyboard.press("ArrowDown")
+                priority_page.wait_for_timeout(400)
+            except Exception:
+                pass
+            filled_str = ", ".join(f"{k}={v}" for k, v in filled_map.items())
+            if len(filled_map) < len(targets) and seen_headers:
+                return f"Filled: {filled_str} (headers: {', '.join(seen_headers[:12])})"
+            return f"Filled: {filled_str}"
+
+        if seen_headers:
+            return f"Selected row (subform headers seen: {', '.join(seen_headers[:15])})"
         return "Selected row (subform inputs not matched)"
 
     def run(self, records: list[AttendanceRecord]) -> dict[str, Any]:
