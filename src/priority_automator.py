@@ -114,56 +114,78 @@ class PriorityAutomator:
         cdp_endpoint = discover_cdp_url(self.config.cdp_url)
         results: list[dict[str, Any]] = []
 
-        with sync_playwright() as pw:
-            browser = pw.chromium.connect_over_cdp(cdp_endpoint)
-            priority_page = None
-            for context in browser.contexts:
-                for page in context.pages:
-                    if self.config.priority_url_substring in page.url:
-                        priority_page = page
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.connect_over_cdp(cdp_endpoint, timeout=10000)
+                priority_page = None
+                for context in browser.contexts:
+                    for page in context.pages:
+                        if self.config.priority_url_substring in page.url:
+                            priority_page = page
+                            break
+                    if priority_page:
                         break
-                if priority_page:
-                    break
 
-            if priority_page is None:
-                return {
-                    "mode": "error",
-                    "cdp_endpoint": cdp_endpoint,
-                    "error": (
-                        f"No open tab matching {self.config.priority_url_substring!r} found in Chrome. "
-                        "Open Priority and log in first."
-                    ),
-                }
+                if priority_page is None:
+                    return {
+                        "mode": "error",
+                        "cdp_endpoint": cdp_endpoint,
+                        "error": (
+                            f"No open tab matching {self.config.priority_url_substring!r} found in Chrome. "
+                            "Open Priority and log in first."
+                        ),
+                    }
 
-            priority_page.bring_to_front()
-            for item in plan:
-                if item["action"] == "skip":
-                    results.append({"date": item["date"], "status": "skipped", "reason": item["reason"]})
-                    continue
+                priority_page.bring_to_front()
+                for item in plan:
+                    if item["action"] == "skip":
+                        results.append({"date": item["date"], "status": "skipped", "reason": item["reason"]})
+                        continue
 
-                # Locate the date row in Priority's attendance grid (read-only/update-only)
-                date_locator = priority_page.get_by_text(item["priority_date"], exact=False).first
-                if date_locator.count() == 0:
+                    # Locate the date row in Priority's attendance grid (read-only/update-only)
+                    date_locator = priority_page.get_by_text(item["priority_date"], exact=False).first
+                    if date_locator.count() == 0:
+                        results.append(
+                            {
+                                "date": item["date"],
+                                "status": "not_found",
+                                "error": f"Row {item['priority_date']} not visible in current grid",
+                            }
+                        )
+                        continue
+
+                    try:
+                        date_locator.click(timeout=5000)
+                    except Exception as exc:
+                        results.append(
+                            {
+                                "date": item["date"],
+                                "status": "click_error",
+                                "error": str(exc),
+                            }
+                        )
+                        continue
+
+                    priority_page.wait_for_timeout(300)
                     results.append(
                         {
                             "date": item["date"],
-                            "status": "not_found",
-                            "error": f"Row {item['priority_date']} not visible in current grid",
+                            "status": "located",
+                            "entry_time": item["entry_time"],
+                            "exit_time": item["exit_time"],
+                            "note": "Selected row for update (see SKILL.md for full interactive grid navigation)",
                         }
                     )
-                    continue
-
-                date_locator.click()
-                priority_page.wait_for_timeout(300)
-                results.append(
-                    {
-                        "date": item["date"],
-                        "status": "located",
-                        "entry_time": item["entry_time"],
-                        "exit_time": item["exit_time"],
-                        "note": "Selected row for update (see SKILL.md for full interactive grid navigation)",
-                    }
-                )
+        except Exception as exc:
+            return {
+                "mode": "error",
+                "cdp_endpoint": cdp_endpoint,
+                "error": (
+                    f"Could not connect to Chrome at {cdp_endpoint}. "
+                    "Make sure Chrome is open with Remote Debugging enabled and approved. "
+                    f"(details: {exc})"
+                ),
+            }
 
         return {
             "mode": "live",

@@ -145,7 +145,11 @@ class AttendanceHandler(BaseHTTPRequestHandler):
                 dry_run=dry_run,
             )
             automator = PriorityAutomator(config)
-            result = automator.run(records)
+            try:
+                result = automator.run(records)
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Execution failed: {exc}"})
+                return
             self._send_json(
                 HTTPStatus.OK,
                 {

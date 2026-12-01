@@ -451,14 +451,27 @@
       const priority_url = document.getElementById("priorityUrl").value;
       const dry_run = document.getElementById("dryRun").checked;
       const logBox = document.getElementById("logBox");
-      logBox.textContent = "Running...";
-      const res = await fetch("/api/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, cdp_url, priority_url, dry_run })
-      });
-      const data = await res.json();
-      logBox.textContent = JSON.stringify(data, null, 2);
+      const runBtn = document.getElementById("runBtn");
+      runBtn.disabled = true;
+      logBox.textContent = lang === "he" ? "מריץ... (אם Chrome מבקש אישור Remote Debugging, לחץ Allow ב-Chrome)" : "Running... (if Chrome prompts for Remote Debugging permission, click Allow in Chrome)";
+      try {
+        const res = await fetch("/api/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, cdp_url, priority_url, dry_run })
+        });
+        const rawText = await res.text();
+        try {
+          const data = JSON.parse(rawText);
+          logBox.textContent = JSON.stringify(data, null, 2);
+        } catch {
+          logBox.textContent = `HTTP ${res.status}: ${rawText}`;
+        }
+      } catch (err) {
+        logBox.textContent = `Network/Server error: ${err}`;
+      } finally {
+        runBtn.disabled = false;
+      }
     }
 
     async function checkChromeStatus() {
