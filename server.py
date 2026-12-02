@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -19,8 +20,10 @@ from src.parser import parse_attendance_text, summarize_records
 from src.priority_automator import AutomatorConfig, PriorityAutomator, _SHARED_CDP_SESSION, discover_cdp_url
 
 ROOT_DIR = Path(__file__).resolve().parent
-UI_FILE = ROOT_DIR / "ui" / "index.html"
-LOG_DIR = ROOT_DIR / "logs"
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", ROOT_DIR))
+APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else ROOT_DIR
+UI_FILE = BUNDLE_DIR / "ui" / "index.html"
+LOG_DIR = APP_DIR / "logs"
 
 
 def write_system_log(endpoint: str, payload: dict[str, Any]) -> None:

@@ -38,7 +38,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 echo.
 
-:: 4. Install dependencies and Playwright
+:: 4. Install dependencies (Playwright CDP driver only - uses existing Google Chrome)
 echo [4/6] Installing Python dependencies from requirements.txt...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
@@ -46,16 +46,18 @@ if errorlevel 1 (
     echo ERROR: Failed to install requirements.
     exit /b 1
 )
-
-echo Ensuring Playwright browser/driver is installed...
-".venv\Scripts\python.exe" -m playwright install chromium
 echo.
 
-:: 5. Run unit tests to verify environment
-echo [5/6] Running tests (pytest)...
-".venv\Scripts\python.exe" -m pytest -v
-if errorlevel 1 (
-    echo WARNING: Some tests failed. Check the output above.
+:: 5. Run unit tests if pytest is installed (dev environments)
+echo [5/6] Checking unit tests...
+".venv\Scripts\python.exe" -m pytest --version >nul 2>&1
+if not errorlevel 1 (
+    ".venv\Scripts\python.exe" -m pytest -v
+    if errorlevel 1 (
+        echo WARNING: Some tests failed. Check the output above.
+    )
+) else (
+    echo Skipping tests (pytest not installed in runtime environment).
 )
 echo.
 
