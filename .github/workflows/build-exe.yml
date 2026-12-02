@@ -36,19 +36,6 @@ jobs:
       - name: Package ZIP for clean browser download
         run: Compress-Archive -Path dist/PriorityAttendanceAgent.exe -DestinationPath dist/PriorityAttendanceAgent-win64.zip -Force
 
-      - name: Publish ZIP to downloads branch (direct Git URL)
-        if: github.ref == 'refs/heads/main'
-        run: |
-          Copy-Item dist/PriorityAttendanceAgent-win64.zip "$env:RUNNER_TEMP\PriorityAttendanceAgent-win64.zip" -Force
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout --orphan downloads
-          git rm -rf . --quiet
-          Copy-Item "$env:RUNNER_TEMP\PriorityAttendanceAgent-win64.zip" ./PriorityAttendanceAgent-win64.zip -Force
-          git add -f PriorityAttendanceAgent-win64.zip
-          git commit -m "Update PriorityAttendanceAgent-win64.zip (${{ github.sha }})"
-          git push origin downloads --force
-
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
