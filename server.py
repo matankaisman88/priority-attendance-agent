@@ -80,6 +80,42 @@ def _is_chrome_running() -> bool:
         return False
 
 
+def _build_automator_config(
+    data: dict[str, Any],
+    *,
+    dry_run: bool,
+    overwrite_all: bool = False,
+    reset_zero: bool = False,
+) -> AutomatorConfig:
+    """Build an AutomatorConfig from an API request payload, falling back to defaults for blank fields."""
+    cfg = AutomatorConfig(
+        cdp_url=str(data.get("cdp_url") or "http://localhost:9222").strip() or "http://localhost:9222",
+        priority_url_substring=str(data.get("priority_url") or "https://priority.aman.co.il").strip()
+        or "https://priority.aman.co.il",
+        dry_run=dry_run,
+        overwrite_all=overwrite_all,
+        reset_zero=reset_zero,
+        user_approved_delete=reset_zero,
+        progress_file=(str(LOG_DIR / "progress.log") if (not dry_run and LOG_DIR.mkdir(exist_ok=True) is None) else None),
+    )
+    if val := str(data.get("default_customer", "")).strip():
+        cfg.default_project = val
+    if val := str(data.get("default_project", "")).strip():
+        cfg.default_task = val
+    if val := str(data.get("default_activity", "")).strip():
+        cfg.default_activity = val
+
+    leave = cfg.status_mapping.get("חופש.ח")
+    if leave is not None:
+        if val := str(data.get("leave_customer", "")).strip():
+            leave["project"] = val
+        if val := str(data.get("leave_project", "")).strip():
+            leave["task"] = val
+        if val := str(data.get("leave_activity", "")).strip():
+            leave["activity"] = val
+    return cfg
+
+
 class AttendanceHandler(BaseHTTPRequestHandler):
     """HTTP request handler for the Priority Attendance Agent UI and API."""
 
@@ -191,8 +227,6 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             overwrite_all = bool(data.get("overwrite", False))
             # "Delete reports" deletes report rows: needs BOTH flags (the UI asks the user twice).
             reset_zero = bool(data.get("reset", False)) and bool(data.get("approve_delete", False))
-            cdp_url = str(data.get("cdp_url", "http://localhost:9222")).strip()
-            priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()
 
             try:
                 records = parse_attendance_text(raw_text)
@@ -201,14 +235,11 @@ class AttendanceHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            config = AutomatorConfig(
-                cdp_url=cdp_url,
-                priority_url_substring=priority_url,
+            config = _build_automator_config(
+                data,
                 dry_run=dry_run,
                 overwrite_all=overwrite_all,
                 reset_zero=reset_zero,
-                user_approved_delete=reset_zero,
-                progress_file=(str(LOG_DIR / "progress.log") if (not dry_run and LOG_DIR.mkdir(exist_ok=True) is None) else None),
             )
             automator = PriorityAutomator(config)
             try:
@@ -228,8 +259,6 @@ class AttendanceHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/analyze-priority":
             raw_text = data.get("text", "")
-            cdp_url = str(data.get("cdp_url", "http://localhost:9222")).strip()
-            priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()
             try:
                 records = parse_attendance_text(raw_text)
                 summary = summarize_records(records)
@@ -237,11 +266,7 @@ class AttendanceHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            config = AutomatorConfig(
-                cdp_url=cdp_url,
-                priority_url_substring=priority_url,
-                dry_run=True,
-            )
+            config = _build_automator_config(data, dry_run=True)
             automator = PriorityAutomator(config)
             try:
                 analysis = automator.analyze_priority(records)

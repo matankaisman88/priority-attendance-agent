@@ -197,15 +197,77 @@
       margin-top: 12px;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 12px;
+      border-radius: 10px;
+      padding: 10px 14px;
+      transition: border-color 0.2s ease;
+    }
+    details.adv-settings[open] {
+      border-color: rgba(56, 189, 248, 0.5);
     }
     details.adv-settings summary {
       cursor: pointer;
-      font-size: 0.86rem;
-      color: var(--muted);
+      font-size: 0.88rem;
+      color: var(--text);
       font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      list-style: none;
+      user-select: none;
     }
+    details.adv-settings summary::-webkit-details-marker { display: none; }
+    .summary-title { display: flex; align-items: center; gap: 8px; }
+    .chevron { display: inline-block; transition: transform 0.2s ease; color: var(--accent); font-size: 0.85rem; }
+    details.adv-settings[open] .chevron { transform: rotate(90deg); }
+    .summary-chip {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--muted);
+      background: #0b1220;
+      border: 1px solid var(--border);
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-family: Consolas, monospace;
+    }
+    .settings-section-title {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--accent);
+      margin: 12px 0 6px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border);
+    }
+    .settings-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 600px) {
+      .settings-grid-3 { grid-template-columns: 1fr; }
+    }
+    .settings-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    button.ghost {
+      background: transparent;
+      color: var(--muted);
+      border: 1px dashed var(--border);
+      padding: 6px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.8rem;
+    }
+    button.ghost:hover { color: var(--text); border-color: var(--muted); }
+    .saved-toast { font-size: 0.8rem; color: #86efac; opacity: 0; transition: opacity 0.2s ease; }
+    .saved-toast.show { opacity: 1; }
     .priority-alert {
       display: none;
       border-radius: 8px;
@@ -255,17 +317,65 @@
         </div>
         <div id="parseError" class="error-msg"></div>
 
-        <details class="adv-settings">
-          <summary id="advSummary">הגדרות מתקדמות (Chrome CDP / URL)</summary>
-          <div class="settings">
+        <details class="adv-settings" id="prioritySettingsDetails">
+          <summary>
+            <span class="summary-title">
+              <span class="chevron">▸</span>
+              <span id="advSummary">הגדרות דיווח וחיבור (לקוח / פרויקט / פעילות / URL)</span>
+            </span>
+            <span class="summary-chip" id="summaryChip">10600642 / P2400960 / 1</span>
+          </summary>
+
+          <div class="settings-section-title" id="workSecTitle">ברירת מחדל — ימי עבודה (רגיל / ש.מתקן / עב-חוץ)</div>
+          <div class="settings settings-grid-3" style="margin-top:0;">
+            <div>
+              <label for="workCustomer" id="lblWorkCustomer">מספר לקוח (Customer)</label>
+              <input type="text" id="workCustomer" value="10600642" oninput="onSettingsChange()" />
+            </div>
+            <div>
+              <label for="workProject" id="lblWorkProject">מספר פרויקט (Project)</label>
+              <input type="text" id="workProject" value="P2400960" oninput="onSettingsChange()" />
+            </div>
+            <div>
+              <label for="workActivity" id="lblWorkActivity">פעילות (Activity)</label>
+              <input type="text" id="workActivity" value="1" oninput="onSettingsChange()" />
+            </div>
+          </div>
+
+          <div class="settings-section-title" id="leaveSecTitle">ברירת מחדל — ימי חופשה (חופש.ח)</div>
+          <div class="settings settings-grid-3" style="margin-top:0;">
+            <div>
+              <label for="leaveCustomer" id="lblLeaveCustomer">לקוח לחופשה</label>
+              <input type="text" id="leaveCustomer" value="10600168" oninput="onSettingsChange()" />
+            </div>
+            <div>
+              <label for="leaveProject" id="lblLeaveProject">פרויקט לחופשה</label>
+              <input type="text" id="leaveProject" value="P1600592" oninput="onSettingsChange()" />
+            </div>
+            <div>
+              <label for="leaveActivity" id="lblLeaveActivity">פעילות לחופשה</label>
+              <input type="text" id="leaveActivity" value="1" oninput="onSettingsChange()" />
+            </div>
+          </div>
+
+          <div class="settings-section-title" id="connSecTitle">חיבור דפדפן ופריוריטי</div>
+          <div class="settings" style="margin-top:0;">
             <div>
               <label for="cdpUrl">Chrome CDP URL</label>
-              <input type="text" id="cdpUrl" value="http://localhost:9222" />
+              <input type="text" id="cdpUrl" value="http://localhost:9222" oninput="onSettingsChange()" />
             </div>
             <div>
               <label for="priorityUrl">Priority URL</label>
-              <input type="text" id="priorityUrl" value="https://priority.aman.co.il" />
+              <input type="text" id="priorityUrl" value="https://priority.aman.co.il" oninput="onSettingsChange()" />
             </div>
+          </div>
+
+          <div class="settings-footer">
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" class="secondary" onclick="saveSettings(true)" id="saveSettingsBtn">שמור בדפדפן</button>
+              <button type="button" class="ghost" onclick="resetSettingsDefaults()" id="resetSettingsBtn">אפס לברירת מחדל</button>
+            </div>
+            <span class="saved-toast" id="savedToast">נשמר ✓</span>
           </div>
         </details>
         <div class="toolbar">
@@ -349,7 +459,19 @@
         launchChromeBtn: "פתח / חבר Chrome לפריוריטי",
         shutdownBtn: "סגור שרת",
         analyzeBtn: "בדוק סטטוס בפריוריטי",
-        advSummary: "הגדרות מתקדמות (Chrome CDP / URL)",
+        advSummary: "הגדרות דיווח וחיבור (לקוח / פרויקט / פעילות / URL)",
+        workSecTitle: "ברירת מחדל — ימי עבודה (רגיל / ש.מתקן / עב-חוץ)",
+        lblWorkCustomer: "מספר לקוח (Customer)",
+        lblWorkProject: "מספר פרויקט (Project)",
+        lblWorkActivity: "פעילות (Activity)",
+        leaveSecTitle: "ברירת מחדל — ימי חופשה (חופש.ח)",
+        lblLeaveCustomer: "לקוח לחופשה",
+        lblLeaveProject: "פרויקט לחופשה",
+        lblLeaveActivity: "פעילות לחופשה",
+        connSecTitle: "חיבור דפדפן ופריוריטי",
+        saveSettingsBtn: "שמור בדפדפן",
+        resetSettingsBtn: "אפס לברירת מחדל",
+        savedToast: "נשמר ✓",
         restartConfirm: "Chrome כבר פתוח ללא מצב חיבור (Remote Debugging). לסגור ולפתוח מחדש את Chrome עם חיבור אוטומטי?"
       },
       en: {
@@ -373,7 +495,19 @@
         launchChromeBtn: "Open / Connect Chrome",
         shutdownBtn: "Stop Server",
         analyzeBtn: "Check Priority Status",
-        advSummary: "Advanced Settings (Chrome CDP / URL)",
+        advSummary: "Reporting & Connection Settings (Customer / Project / Activity / URL)",
+        workSecTitle: "Work Days Default (רגיל / ש.מתקן / עב-חוץ)",
+        lblWorkCustomer: "Customer #",
+        lblWorkProject: "Project #",
+        lblWorkActivity: "Activity",
+        leaveSecTitle: "Leave Days Default (חופש.ח)",
+        lblLeaveCustomer: "Leave Customer #",
+        lblLeaveProject: "Leave Project #",
+        lblLeaveActivity: "Leave Activity",
+        connSecTitle: "Browser & Priority Connection",
+        saveSettingsBtn: "Save in Browser",
+        resetSettingsBtn: "Reset to Defaults",
+        savedToast: "Saved ✓",
         restartConfirm: "Chrome is already running without Remote Debugging. Close and relaunch Chrome with debugging enabled?"
       }
     };
@@ -403,6 +537,13 @@
       document.getElementById("shutdownBtn").textContent = t.shutdownBtn;
       document.getElementById("analyzeBtn").textContent = t.analyzeBtn;
       document.getElementById("advSummary").textContent = t.advSummary;
+      for (const id of [
+        "workSecTitle", "lblWorkCustomer", "lblWorkProject", "lblWorkActivity",
+        "leaveSecTitle", "lblLeaveCustomer", "lblLeaveProject", "lblLeaveActivity",
+        "connSecTitle", "saveSettingsBtn", "resetSettingsBtn", "savedToast"
+      ]) {
+        document.getElementById(id).textContent = t[id];
+      }
       checkChromeStatus();
       if (document.getElementById("reportInput").value.trim()) parseReport();
     }
@@ -509,10 +650,84 @@
       runAutomation(true);
     }
 
+    const SETTINGS_STORAGE_KEY = "priority_attendance_settings_v1";
+    const DEFAULT_SETTINGS = {
+      workCustomer: "10600642",
+      workProject: "P2400960",
+      workActivity: "1",
+      leaveCustomer: "10600168",
+      leaveProject: "P1600592",
+      leaveActivity: "1",
+      cdpUrl: "http://localhost:9222",
+      priorityUrl: "https://priority.aman.co.il"
+    };
+
+    function updateSummaryChip() {
+      const c = document.getElementById("workCustomer").value.trim() || "—";
+      const p = document.getElementById("workProject").value.trim() || "—";
+      const a = document.getElementById("workActivity").value.trim() || "—";
+      document.getElementById("summaryChip").textContent = `${c} / ${p} / ${a}`;
+    }
+
+    function saveSettings(showToast = false) {
+      const payload = {};
+      for (const key of Object.keys(DEFAULT_SETTINGS)) {
+        payload[key] = document.getElementById(key).value.trim();
+      }
+      try {
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(payload));
+      } catch {}
+      if (showToast) {
+        const toast = document.getElementById("savedToast");
+        toast.classList.add("show");
+        setTimeout(() => toast.classList.remove("show"), 1800);
+      }
+    }
+
+    function onSettingsChange() {
+      updateSummaryChip();
+      saveSettings(false);
+    }
+
+    function loadSavedSettings() {
+      try {
+        const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          for (const key of Object.keys(DEFAULT_SETTINGS)) {
+            if (typeof parsed[key] === "string" && parsed[key].trim()) {
+              document.getElementById(key).value = parsed[key].trim();
+            }
+          }
+        }
+      } catch {}
+      updateSummaryChip();
+    }
+
+    function resetSettingsDefaults() {
+      for (const [key, val] of Object.entries(DEFAULT_SETTINGS)) {
+        document.getElementById(key).value = val;
+      }
+      updateSummaryChip();
+      saveSettings(true);
+    }
+
+    function getReportingSettings() {
+      return {
+        cdp_url: document.getElementById("cdpUrl").value.trim(),
+        priority_url: document.getElementById("priorityUrl").value.trim(),
+        default_customer: document.getElementById("workCustomer").value.trim(),
+        default_project: document.getElementById("workProject").value.trim(),
+        default_activity: document.getElementById("workActivity").value.trim(),
+        leave_customer: document.getElementById("leaveCustomer").value.trim(),
+        leave_project: document.getElementById("leaveProject").value.trim(),
+        leave_activity: document.getElementById("leaveActivity").value.trim()
+      };
+    }
+
     async function analyzePriority() {
       const text = document.getElementById("reportInput").value;
-      const cdp_url = document.getElementById("cdpUrl").value;
-      const priority_url = document.getElementById("priorityUrl").value;
+      const settings = getReportingSettings();
       const btn = document.getElementById("analyzeBtn");
       btn.disabled = true;
       lastAnalysis = null;
@@ -521,7 +736,7 @@
         const res = await fetch("/api/analyze-priority", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, cdp_url, priority_url })
+          body: JSON.stringify({ text, ...settings })
         });
         const data = await res.json();
         if (!res.ok || (data.analysis && data.analysis.mode === "error")) {
@@ -659,8 +874,7 @@
 
     async function runAutomation(skipPartialConfirm = false, trueReset = false) {
       const text = document.getElementById("reportInput").value;
-      const cdp_url = document.getElementById("cdpUrl").value;
-      const priority_url = document.getElementById("priorityUrl").value;
+      const settings = getReportingSettings();
       const dry_run = document.getElementById("dryRun").checked;
       let overwrite = false;
       const reset = trueReset && !dry_run;
@@ -687,7 +901,7 @@
         const res = await fetch("/api/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, cdp_url, priority_url, dry_run, overwrite, reset, approve_delete: reset })
+          body: JSON.stringify({ text, ...settings, dry_run, overwrite, reset, approve_delete: reset })
         });
         const rawText = await res.text();
         try {
@@ -771,6 +985,7 @@
       showPriorityAlert("info", lang === "he" ? "השרת נסגר. ניתן לסגור את הלשונית." : "Server stopped. You may close this tab.");
     }
 
+    loadSavedSettings();
     checkChromeStatus();
     setInterval(checkChromeStatus, 5000);
   </script>

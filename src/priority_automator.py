@@ -193,9 +193,9 @@ class PriorityAutomator:
                     "exit_time": rec.exit_time,
                     "status": rec.status,
                     "mode": mapping["mode"],
-                    "project": self.config.default_project,
-                    "task": self.config.default_task,
-                    "activity": self.config.default_activity,
+                    "project": mapping.get("project", self.config.default_project),
+                    "task": mapping.get("task", self.config.default_task),
+                    "activity": mapping.get("activity", self.config.default_activity),
                 }
             )
         return plan
@@ -833,8 +833,18 @@ class PriorityAutomator:
                     result["expected_exit"] = expected_exit
             return result
 
+        tokens: list[str] = [
+            self.config.default_project,
+            self.config.default_task,
+            "דיווח שעות",
+        ]
+        for mapping in self.config.status_mapping.values():
+            for key in ("project", "task", "notes"):
+                val = mapping.get(key, "")
+                if val:
+                    tokens.append(val)
         has_nonzero_hours = bool(
-            any(tok in normalized for tok in ("10600642", "10600168", "P2400960", "P1600592", "דיווח שעות", "_חופשה"))
+            any(tok in normalized for tok in tokens if tok)
             or any(
                 part not in {"00:00", "000:00", "0:00", "008:54"}
                 and len(part) in {4, 5, 6}
@@ -1498,10 +1508,20 @@ class PriorityAutomator:
 
     def _tag_subform_input_under_header(self, scope: Any, header_label: str) -> bool:
         """Tag the first subform row's editable Priority <input> directly below the given column header."""
+        clear_vals = [
+            v
+            for v in (
+                self.config.default_project,
+                self.config.default_task,
+                *(m.get("project", "") for m in self.config.status_mapping.values()),
+                *(m.get("task", "") for m in self.config.status_mapping.values()),
+            )
+            if v
+        ]
         try:
             return bool(
                 scope.evaluate(
-                    """(label) => {
+                    """({label, clearVals}) => {
                         document.querySelectorAll('[data-pri-subcol]').forEach(e => e.removeAttribute('data-pri-subcol'));
                         const vis = (el) => {
                             const r = el.getBoundingClientRect();
@@ -1509,7 +1529,7 @@ class PriorityAutomator:
                         };
                         // Clear accidental text in global search box #esquery if present
                         const esq = document.getElementById('esquery');
-                        if (esq && esq.value === '10600642') esq.value = '';
+                        if (esq && clearVals.includes(esq.value)) esq.value = '';
 
                         // Helper to find the smallest visible element matching a header label
                         const findHeaderRect = (lbl, nearTop = null) => {
@@ -1570,7 +1590,7 @@ class PriorityAutomator:
                         }
                         return false;
                     }""",
-                    header_label,
+                    {"label": header_label, "clearVals": clear_vals},
                 )
             )
         except Exception:
