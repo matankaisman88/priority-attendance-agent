@@ -20,7 +20,17 @@ from src.parser import AttendanceRecord
 
 
 def discover_cdp_url(default_url: str = "http://localhost:9222") -> str:
-    """Resolve Chrome CDP endpoint from DevToolsActivePort on Windows if available."""
+    """Resolve Chrome CDP endpoint: prefer live default_url/json/version, then DevToolsActivePort."""
+    import urllib.request
+
+    if default_url.startswith("http"):
+        try:
+            with urllib.request.urlopen(default_url.rstrip("/") + "/json/version", timeout=0.6) as resp:
+                if resp.status == 200:
+                    return default_url
+        except Exception:
+            pass
+
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         port_file = Path(local_app_data) / "Google" / "Chrome" / "User Data" / "DevToolsActivePort"
@@ -73,6 +83,10 @@ class _PersistentCDPSession:
         self._pw: Any = None
         self._browser: Any = None
         self._endpoint: str | None = None
+        self._connected: bool = False
+
+    def is_connected(self) -> bool:
+        return self._connected
 
     def run_with_browser(self, cdp_endpoint: str, fn: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
         def _task() -> dict[str, Any]:
@@ -87,6 +101,7 @@ class _PersistentCDPSession:
                 or not self._browser.is_connected()
             )
             if needs_connect:
+                self._connected = False
                 if self._browser is not None:
                     try:
                         self._browser.close()
@@ -94,13 +109,22 @@ class _PersistentCDPSession:
                         pass
                 self._browser = self._pw.chromium.connect_over_cdp(cdp_endpoint, timeout=15000)
                 self._endpoint = cdp_endpoint
+                self._connected = True
 
-            return fn(self._browser)
+            try:
+                return fn(self._browser)
+            except Exception:
+                try:
+                    self._connected = bool(self._browser and self._browser.is_connected())
+                except Exception:
+                    self._connected = False
+                raise
 
         return self._executor.submit(_task).result()
 
     def close(self) -> None:
         def _cleanup() -> None:
+            self._connected = False
             if self._browser is not None:
                 try:
                     self._browser.close()
@@ -1367,9 +1391,23 @@ class PriorityAutomator:
             return self._error_result(exc, cdp_endpoint)
 
     @staticmethod
+    def _is_connection_error(exc: Exception) -> bool:
+        err_text = str(exc)
+        return isinstance(exc, (ConnectionError, TimeoutError)) or any(
+            tok in err_text
+            for tok in (
+                "connect_over_cdp",
+                "ECONNREFUSED",
+                "ERR_CONNECTION_REFUSED",
+                "retrieving websocket url",
+            )
+        )
+
+    @staticmethod
     def _error_result(exc: Exception, cdp_endpoint: str) -> dict[str, Any]:
         """Error payload: a real connection failure is described as such; any other failure keeps its own type/text."""
-        if "connect_over_cdp" in str(exc) or isinstance(exc, (ConnectionError, TimeoutError)):
+        is_conn = PriorityAutomator._is_connection_error(exc)
+        if is_conn:
             msg = (
                 f"Could not connect to Chrome at {cdp_endpoint}. "
                 "Make sure Chrome is open with Remote Debugging enabled and approved (click Allow). "
@@ -1377,7 +1415,26 @@ class PriorityAutomator:
             )
         else:
             msg = f"Automation error ({type(exc).__name__}): {exc}"
-        return {"mode": "error", "cdp_endpoint": cdp_endpoint, "error": msg}
+        payload: dict[str, Any] = {"mode": "error", "cdp_endpoint": cdp_endpoint, "error": msg}
+        if is_conn:
+            payload["needs_chrome_permission"] = True
+        return payload
+
+    def request_chrome_permission(self) -> dict[str, Any]:
+        """Attempt to connect via CDP so Chrome prompts the user with the 'Allow' dialog if needed."""
+        cdp_endpoint = discover_cdp_url(self.config.cdp_url)
+        try:
+            return _SHARED_CDP_SESSION.run_with_browser(
+                cdp_endpoint,
+                lambda browser: {
+                    "mode": "connected",
+                    "connected": True,
+                    "cdp_endpoint": cdp_endpoint,
+                    "has_priority_tab": self._find_priority_page(browser) is not None,
+                },
+            )
+        except Exception as exc:
+            return self._error_result(exc, cdp_endpoint)
 
     def _tag_date_element(self, priority_page: Any, candidates: list[str]) -> Any | None:
         """Tag + return the grid cell whose live value is one of `candidates` (rendered rows only), or None."""

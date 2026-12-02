@@ -741,6 +741,17 @@
         const data = await res.json();
         if (!res.ok || (data.analysis && data.analysis.mode === "error")) {
           const msg = data.error || (data.analysis && data.analysis.error) || "Analysis failed";
+          const needsPerm = (data.analysis && data.analysis.needs_chrome_permission) || /ECONNREFUSED|Could not connect to Chrome/i.test(msg);
+          if (needsPerm) {
+            showPriorityAlert(
+              "warn",
+              lang === "he"
+                ? "Chrome עדיין לא מחובר או ממתין לאישור Allow."
+                : "Chrome is not connected yet or is waiting for Allow permission."
+            );
+            showChromePermissionModal();
+            return;
+          }
           showPriorityAlert("err", msg);
           return;
         }
@@ -911,7 +922,18 @@
           }
           if (!res.ok || data.error || (data.execution && data.execution.mode === "error")) {
             const errMsg = data.error || (data.execution && data.execution.error) || `HTTP ${res.status}`;
-            showPriorityAlert("err", errMsg);
+            const needsPerm = (data.execution && data.execution.needs_chrome_permission) || /ECONNREFUSED|Could not connect to Chrome/i.test(errMsg);
+            if (needsPerm) {
+              showPriorityAlert(
+                "warn",
+                lang === "he"
+                  ? "Chrome עדיין לא מחובר או ממתין לאישור Allow."
+                  : "Chrome is not connected yet or is waiting for Allow permission."
+              );
+              showChromePermissionModal();
+            } else {
+              showPriorityAlert("err", errMsg);
+            }
           } else if (data.execution && data.execution.mode === "dry_run") {
             showPriorityAlert(
               "info",
@@ -943,39 +965,215 @@
       }
     }
 
+    let lastChromeStatus = { connected: false, session_connected: false, port_ready: false };
+    let chromeModalOpen = false;
+
     async function checkChromeStatus() {
       const pill = document.getElementById("chromeStatus");
       const t = i18n[lang];
       try {
         const res = await fetch("/api/chrome-status");
         const data = await res.json();
-        if (data.connected) {
+        lastChromeStatus = data;
+        if (data.session_connected) {
           pill.textContent = t.chromeOk;
           pill.className = "status-pill ok";
+        } else if (data.port_ready) {
+          pill.textContent = lang === "he" ? "Chrome מוכן — לחץ לחיבור/Allow" : "Chrome Ready — Click to Allow";
+          pill.className = "status-pill warn";
         } else {
           pill.textContent = t.chromeOff;
           pill.className = "status-pill warn";
         }
+        return data;
       } catch {
         pill.textContent = t.chromeOff;
         pill.className = "status-pill warn";
+        return lastChromeStatus;
       }
     }
 
-    async function launchChrome(restart = false) {
-      const priority_url = document.getElementById("priorityUrl").value;
-      const res = await fetch("/api/launch-chrome", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ priority_url, restart })
-      });
-      const data = await res.json();
-      if (data.status === "needs_restart_or_manual") {
-        if (confirm(i18n[lang].restartConfirm)) {
-          return launchChrome(true);
+    function showChromePermissionModal() {
+      if (chromeModalOpen) return;
+      chromeModalOpen = true;
+      const he = lang === "he";
+      const ov = document.createElement("div");
+      ov.id = "chromePermOverlay";
+      ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;z-index:10001;";
+      const box = document.createElement("div");
+      box.style.cssText = "background:#0f172a;color:#e5e7eb;border:1px solid rgba(56,189,248,.45);border-radius:14px;padding:22px;max-width:520px;width:92%;box-shadow:0 20px 60px rgba(0,0,0,.6);";
+      box.dir = he ? "rtl" : "ltr";
+      box.innerHTML = `
+        <h3 style="margin:0 0 8px;font-size:1.15rem;color:#38bdf8;">${he ? "חיבור ואישור גישה ל-Chrome (Allow)" : "Connect & Allow Chrome Access"}</h3>
+        <p style="margin:0 0 12px;opacity:.9;font-size:.92rem;line-height:1.55;">
+          ${he
+            ? "כדי שהסוכן יתחבר לאותו חלון Chrome שבו אתה כבר מחובר לפריוריטי:"
+            : "To connect the agent to the same Chrome window where you are already logged in to Priority:"}
+        </p>
+        <div id="chromeSetupSteps" style="background:#1e293b;border:1px solid #334155;border-radius:10px;padding:12px;margin-bottom:12px;">
+          <ol style="margin:0;padding-inline-start:20px;font-size:.89rem;line-height:1.65;color:#cbd5e1;">
+            <li>${he
+              ? 'העתק את כתובת ההגדרה, פתח לשונית חדשה באותו Chrome, הדבק (Ctrl+V) ולחץ Enter:'
+              : 'Copy the setup URL, open a new tab in that Chrome window, paste (Ctrl+V) and press Enter:'}
+              <div style="margin-top:6px;margin-bottom:4px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <code style="background:#0b1220;padding:3px 8px;border-radius:6px;border:1px solid #334155;direction:ltr;">chrome://inspect/#remote-debugging</code>
+                <button id="cmCopyUrlBtn" class="secondary" style="padding:4px 10px;font-size:.82rem;">${he ? "העתק כתובת" : "Copy URL"}</button>
+              </div>
+            </li>
+            <li>${he
+              ? 'סמן <strong>✓</strong> ב-<strong>Allow remote debugging for this browser instance</strong> — מיד לאחר הסימון הסוכן ישלח אוטומטית את בקשת ה-<strong>Allow</strong>!'
+              : 'Check <strong>✓ Allow remote debugging for this browser instance</strong> — the agent will automatically trigger the <strong>Allow</strong> popup right away!'}</li>
+          </ol>
+        </div>
+        <div id="chromeModalStatus" style="margin-bottom:12px;padding:9px 12px;border-radius:8px;background:#1e293b;border:1px solid #334155;font-size:.86rem;"></div>
+        <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">
+          <button id="cmAllowBtn" class="primary" style="padding:10px 16px;">${he ? "אשר חיבור (Allow) ל-Chrome" : "Allow Chrome Connection"}</button>
+          <button id="cmCloseBtn" class="ghost" style="padding:8px 14px;">${he ? "סגור" : "Close"}</button>
+        </div>`;
+      ov.appendChild(box);
+      document.body.appendChild(ov);
+
+      const setupStepsEl = box.querySelector("#chromeSetupSteps");
+      const statusEl = box.querySelector("#chromeModalStatus");
+      const copyUrlBtn = box.querySelector("#cmCopyUrlBtn");
+      const allowBtn = box.querySelector("#cmAllowBtn");
+      const closeBtn = box.querySelector("#cmCloseBtn");
+      let autoAttempted = false;
+
+      const renderModalState = (st, customMsg = null, color = null) => {
+        if (setupStepsEl && st) {
+          setupStepsEl.style.display = st.port_ready ? "none" : "block";
         }
+        if (customMsg) {
+          statusEl.textContent = customMsg;
+          statusEl.style.color = color || "#7dd3fc";
+          return;
+        }
+        if (st && st.session_connected) {
+          statusEl.textContent = he ? "✅ Chrome מחובר ומאושר!" : "✅ Chrome is connected and allowed!";
+          statusEl.style.color = "#86efac";
+        } else if (st && st.port_ready) {
+          statusEl.textContent = he
+            ? "🟡 Chrome מוכן! לחץ על 'אשר חיבור (Allow) ל-Chrome' ואשר בחלונית שתקפוץ ב-Chrome."
+            : "🟡 Chrome is ready! Click 'Allow Chrome Connection' and click Allow in Chrome's popup.";
+          statusEl.style.color = "#fcd34d";
+        } else {
+          statusEl.textContent = he
+            ? "⚪ ממתין לסימון Allow remote debugging בחלון Chrome שלך..."
+            : "⚪ Waiting for Allow remote debugging to be enabled in your Chrome window...";
+          statusEl.style.color = "#cbd5e1";
+        }
+      };
+
+      const closeModal = () => {
+        clearInterval(pollTimer);
+        chromeModalOpen = false;
+        ov.remove();
+      };
+
+      const triggerAllowRequest = async () => {
+        if (allowBtn.disabled) return;
+        allowBtn.disabled = true;
+        renderModalState(
+          lastChromeStatus,
+          he
+            ? "⏳ שולח בקשה ל-Chrome... לחץ Allow בחלונית שתקפוץ ב-Chrome!"
+            : "⏳ Requesting Chrome permission... Click Allow in Chrome's popup!",
+          "#7dd3fc"
+        );
+        try {
+          const settings = getReportingSettings();
+          const res = await fetch("/api/connect-chrome", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(settings)
+          });
+          const data = await res.json();
+          await checkChromeStatus();
+          if (data.status === "connected") {
+            closeModal();
+            showPriorityAlert(
+              "ok",
+              data.has_priority_tab
+                ? (he ? "Chrome מחובר ומאושר לפריוריטי ✅" : "Chrome connected and allowed ✅")
+                : (he ? "Chrome מחובר ומאושר ✅ (פתח/עבור ללשונית פריוריטי ולחץ 'בדוק סטטוס בפריוריטי')" : "Chrome connected & allowed ✅ (open Priority tab and click 'Check Priority Status')")
+            );
+          } else if (data.status === "needs_enable_debugging") {
+            renderModalState(
+              data,
+              he
+                ? "⚠️ עדיין לא סומן Allow remote debugging ב-Chrome. העתק את הכתובת למעלה וסמן ✓ ב-Chrome."
+                : "⚠️ Allow remote debugging is not checked in Chrome yet. Copy the URL above and enable it.",
+              "#fcd34d"
+            );
+          } else {
+            renderModalState(
+              data,
+              he
+                ? "⚠️ האישור נדחה או פג הזמן. לחץ על 'אשר חיבור (Allow) ל-Chrome' ואשר Allow."
+                : "⚠️ Permission denied or timed out. Click 'Allow Chrome Connection' and click Allow.",
+              "#fca5a5"
+            );
+          }
+        } catch (err) {
+          renderModalState(lastChromeStatus, `Error: ${err}`, "#fca5a5");
+        } finally {
+          allowBtn.disabled = false;
+        }
+      };
+
+      renderModalState(lastChromeStatus);
+
+      const pollTimer = setInterval(async () => {
+        const st = await checkChromeStatus();
+        if (st.session_connected) {
+          closeModal();
+          showPriorityAlert("ok", he ? "Chrome מחובר ומאושר לפריוריטי ✅" : "Chrome connected and allowed ✅");
+          return;
+        }
+        if (st.port_ready && !autoAttempted && !allowBtn.disabled) {
+          autoAttempted = true;
+          triggerAllowRequest();
+          return;
+        }
+        if (!allowBtn.disabled) renderModalState(st);
+      }, 1000);
+
+      if (lastChromeStatus.port_ready && !allowBtn.disabled) {
+        autoAttempted = true;
+        triggerAllowRequest();
       }
-      setTimeout(checkChromeStatus, 1000);
+
+      copyUrlBtn.onclick = async () => {
+        const url = "chrome://inspect/#remote-debugging";
+        try {
+          await navigator.clipboard.writeText(url);
+          copyUrlBtn.textContent = he ? "הועתק ✓" : "Copied ✓";
+          renderModalState(
+            lastChromeStatus,
+            he
+              ? "הכתובת הועתקה! פתח לשונית חדשה ב-Chrome, הדבק (Ctrl+V), לחץ Enter וסמן ✓ — מיד תקפוץ בקשת Allow."
+              : "URL copied! Open a new Chrome tab, paste (Ctrl+V), press Enter and check ✓ — Allow will pop up automatically.",
+            "#7dd3fc"
+          );
+          setTimeout(() => { copyUrlBtn.textContent = he ? "העתק כתובת" : "Copy URL"; }, 2000);
+        } catch {
+          renderModalState(lastChromeStatus, url, "#7dd3fc");
+        }
+      };
+
+      allowBtn.onclick = triggerAllowRequest;
+      closeBtn.onclick = closeModal;
+      ov.addEventListener("click", e => { if (e.target === ov) closeModal(); });
+    }
+
+    async function launchChrome() {
+      const st = await checkChromeStatus();
+      if (st.session_connected) {
+        showPriorityAlert("ok", lang === "he" ? "Chrome כבר מחובר ומאושר לפריוריטי ✅" : "Chrome is already connected and allowed ✅");
+        return;
+      }
+      showChromePermissionModal();
     }
 
     async function shutdownServer() {

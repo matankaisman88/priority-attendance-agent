@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -52,20 +53,50 @@ def _find_chrome_exe() -> str | None:
 
 def _check_chrome_cdp(cdp_url: str = "http://localhost:9222") -> dict[str, Any]:
     resolved = discover_cdp_url(cdp_url)
-    check_url = resolved.rstrip("/") + "/json/version"
-    try:
-        with urllib.request.urlopen(check_url, timeout=1.5) as resp:
-            if resp.status == 200:
-                return {"connected": True, "cdp_url": resolved}
-    except Exception:
-        pass
+    session_connected = _SHARED_CDP_SESSION.is_connected()
+    chrome_running = _is_chrome_running()
+    port_ready = False
+
+    if resolved.startswith("http"):
+        check_url = resolved.rstrip("/") + "/json/version"
+        try:
+            with urllib.request.urlopen(check_url, timeout=1.5) as resp:
+                if resp.status == 200:
+                    port_ready = True
+        except Exception:
+            pass
 
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     port_file = Path(local_app_data) / "Google" / "Chrome" / "User Data" / "DevToolsActivePort"
-    if local_app_data and port_file.is_file():
-        return {"connected": True, "cdp_url": resolved}
+    if not port_ready and local_app_data and port_file.is_file() and (os.name != "nt" or chrome_running):
+        try:
+            first_line = port_file.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+            if first_line.isdigit():
+                with socket.create_connection(("127.0.0.1", int(first_line)), timeout=0.4):
+                    port_ready = True
+        except Exception:
+            port_ready = False
 
-    return {"connected": False, "cdp_url": resolved}
+    return {
+        "connected": bool(session_connected or port_ready),
+        "session_connected": session_connected,
+        "port_ready": port_ready,
+        "chrome_running": chrome_running,
+        "chrome_installed": bool(_find_chrome_exe()),
+        "cdp_url": resolved,
+    }
+
+
+def _open_url_in_chrome_or_default(url: str) -> None:
+    chrome_exe = _find_chrome_exe()
+    if chrome_exe:
+        try:
+            creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            subprocess.Popen([chrome_exe, url], creationflags=creationflags)
+            return
+        except Exception:
+            pass
+    webbrowser.open(url)
 
 
 def _is_chrome_running() -> bool:
@@ -280,50 +311,38 @@ class AttendanceHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"summary": summary, "analysis": analysis})
             return
 
-        if self.path == "/api/launch-chrome":
-            priority_url = str(data.get("priority_url", "https://priority.aman.co.il")).strip()
-            restart = bool(data.get("restart", False))
-            status = _check_chrome_cdp()
-            if status["connected"]:
-                self._send_json(HTTPStatus.OK, {"status": "already_connected", **status})
+        if self.path in {"/api/launch-chrome", "/api/connect-chrome"}:
+            cdp_url = str(data.get("cdp_url") or "http://localhost:9222").strip() or "http://localhost:9222"
+            status = _check_chrome_cdp(cdp_url)
+            if status["session_connected"]:
+                self._send_json(HTTPStatus.OK, {"status": "connected", **status})
                 return
 
-            chrome_exe = _find_chrome_exe()
-            if not chrome_exe:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Google Chrome not found"})
+            if not status["port_ready"]:
+                self._send_json(HTTPStatus.OK, {"status": "needs_enable_debugging", **status})
                 return
 
-            if _is_chrome_running() and not restart:
+            cfg = _build_automator_config(data, dry_run=True)
+            res = PriorityAutomator(cfg).request_chrome_permission()
+            updated_status = _check_chrome_cdp(cdp_url)
+            if res.get("connected"):
                 self._send_json(
                     HTTPStatus.OK,
                     {
-                        "status": "needs_restart_or_manual",
-                        "message": "Chrome is already running without Remote Debugging.",
+                        "status": "connected",
+                        **updated_status,
+                        "has_priority_tab": res.get("has_priority_tab", False),
                     },
                 )
-                return
-
-            if restart and _is_chrome_running() and os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/F", "/IM", "chrome.exe"],
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                    check=False,
+            else:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "status": "permission_denied_or_timeout",
+                        **updated_status,
+                        "error": res.get("error", ""),
+                    },
                 )
-                time.sleep(1.5)
-
-            creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-            subprocess.Popen(
-                [
-                    chrome_exe,
-                    "--remote-debugging-port=9222",
-                    priority_url,
-                    "chrome://inspect/#remote-debugging",
-                ],
-                creationflags=creationflags,
-            )
-            time.sleep(1.5)
-            new_status = _check_chrome_cdp()
-            self._send_json(HTTPStatus.OK, {"status": "launched", **new_status})
             return
 
         if self.path == "/api/shutdown":
@@ -348,12 +367,12 @@ def main() -> None:
     except OSError:
         # Already running: just open the browser to the existing UI and exit cleanly
         if os.environ.get("NO_BROWSER") != "1":
-            webbrowser.open(url)
+            _open_url_in_chrome_or_default(url)
         return
 
     print(f"Priority Attendance Agent UI running at {url}")
     if os.environ.get("NO_BROWSER") != "1":
-        webbrowser.open(url)
+        _open_url_in_chrome_or_default(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
