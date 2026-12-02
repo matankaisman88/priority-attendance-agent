@@ -243,6 +243,101 @@ def test_error_result_distinguishes_connection_failures_from_other_errors() -> N
     from src.priority_automator import PriorityAutomator
 
     conn = PriorityAutomator._error_result(RuntimeError("BrowserType.connect_over_cdp: Timeout 15000ms exceeded"), "ws://x")
+    econn = PriorityAutomator._error_result(
+        RuntimeError("connect ECONNREFUSED ::1:9222 connect ECONNREFUSED 127.0.0.1:9222 Call log: - retrieving websocket url from http://localhost:9222"),
+        "http://localhost:9222",
+    )
     other = PriorityAutomator._error_result(AttributeError("no attribute '_reset_day'"), "ws://x")
-    assert "Could not connect to Chrome" in conn["error"]
+    assert "Could not connect to Chrome" in conn["error"] and conn.get("needs_chrome_permission") is True
+    assert "Could not connect to Chrome" in econn["error"] and econn.get("needs_chrome_permission") is True
     assert "Could not connect" not in other["error"] and "AttributeError" in other["error"]
+    assert other.get("needs_chrome_permission") is None
+
+
+def test_exit_only_wfh_tsv_generates_fictitious_times() -> None:
+    raw = (
+        "תאריך\tיום\tכניסה\tיציאה\tקוד / סטטוס\tשעות עבודה\n"
+        "01/11/2026\tא\t\t09:45\tעב-חוץ (לא מחושב)\t\n"
+        "02/11/2026\tב\t\t00:00\tעב-חוץ\t\n"
+    )
+    recs = parse_attendance_text(raw, fill_gaps=False)
+    assert len(recs) == 2
+    assert recs[0].action == "report"
+    assert recs[0].entry_time == "08:00"
+    assert recs[0].exit_time == "17:45"
+    assert recs[0].hours == "9.75"
+    assert recs[1].action == "skip_empty"
+
+
+def test_exit_only_wfh_full_bittime_report() -> None:
+    raw = """====תקן
+------------------------------------------------------------------------------------------------------תאריך יום כניסה יציאה קוד סה"כ סה"כ ...... ...... ............ .................. .................. ...... יומי
+1/11/26 א 9:45 עב-חוץ לאמחוש
+ב2/11/26 ב 9:30 עב-חוץ לאמחושב
+3/11/26 ג 9:30 עב-חוץ לאמחושב
+4/11/26 ד 11:20 18:05 6.75 6.75
+5/11/26 ה 11:30 18:10 6.67 6.67
+6/11/26 ו פנוי
+7/11/26 שבת שבת/חג
+8/11/26 א 8:45 עב-חוץ לאמחוש
+9/11/26 ב 9:30 עב-חוץ לאמחושב
+10/11/26 ג 10:00 עב-חוץ לאמחושב
+11/11/26 ד 11:55 18:55 7.00 7.00
+12/11/26 ה 10:55 19:35 8.67 8.67
+13/11/26 ו פנוי
+14/11/26 שבת שבת/חג
+15/11/26 א 9:45 עב-חוץ לאמחוש
+16/11/26 ב 9:30 עב-חוץ לאמחושב
+17/11/26 ג 10:00 עב-חוץ לאמחושב
+18/11/26 ד 11:45 19:35 7.83 7.83
+19/11/26 ה 11:35 18:05 6.50 6.50
+20/11/26 ו פנוי
+21/11/26 שבת שבת/חג
+22/11/26 א 9:45 עב-חוץ לאמחוש
+23/11/26 ב 9:30 עב-חוץ לאמחושב
+24/11/26 ג 9:30 עב-חוץ לאמחושב
+25/11/26 ד 8:30 עב-חוץ לאמחושב
+26/11/26 ה 9:30 עב-חוץ לאמחושב
+27/11/26 ו פנוי
+28/11/26 שבת שבת/חג
+29/11/26 א 9:00 עב-חוץ לאמחושב
+30/11/26 ב 9:30 עב-חוץ לאמחושב
+
+====================================================================================================================================ס
+"""
+    recs = parse_attendance_text(raw, fill_gaps=False)
+    assert len(recs) == 30
+    summary = summarize_records(recs)
+    assert summary["reportable_days"] == 22
+    assert summary["skipped_weekend_days"] == 8
+    assert summary["skipped_empty_days"] == 0
+
+    # 1/11: 9:45 -> 08:00 - 17:45
+    assert recs[0].entry_time == "08:00"
+    assert recs[0].exit_time == "17:45"
+    assert recs[0].hours == "9.75"
+    assert recs[0].status == "עב-חוץ (לא מחושב)"
+
+    # 2/11 (with glued 'ב' prefix): 9:30 -> 08:00 - 17:30
+    assert recs[1].date == "02/11/2026"
+    assert recs[1].entry_time == "08:00"
+    assert recs[1].exit_time == "17:30"
+    assert recs[1].hours == "9.50"
+    assert recs[1].status == "עב-חוץ (לא מחושב)"
+
+    # 4/11: regular office day preserved
+    assert recs[3].entry_time == "11:20"
+    assert recs[3].exit_time == "18:05"
+    assert recs[3].hours == "6.75"
+
+    # 8/11: 8:45 -> 08:00 - 16:45
+    assert recs[7].entry_time == "08:00"
+    assert recs[7].exit_time == "16:45"
+
+    # 10/11: 10:00 -> 08:00 - 18:00
+    assert recs[9].entry_time == "08:00"
+    assert recs[9].exit_time == "18:00"
+
+    # 29/11: 9:00 -> 08:00 - 17:00
+    assert recs[28].entry_time == "08:00"
+    assert recs[28].exit_time == "17:00"

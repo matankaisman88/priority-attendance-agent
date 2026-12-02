@@ -27,6 +27,10 @@ STATUS_ALIASES: dict[str, str] = {
     "עב-חוץ": "עב-חוץ",
     "עב-חוץ (לא מחושב)": "עב-חוץ (לא מחושב)",
     "עב-חוץ לא מחושב": "עב-חוץ (לא מחושב)",
+    "עב-חוץ לאמחושב": "עב-חוץ (לא מחושב)",
+    "עב-חוץ לאמחוש": "עב-חוץ (לא מחושב)",
+    "עב-חוץ (לאמחושב)": "עב-חוץ (לא מחושב)",
+    "עב-חוץ (לאמחוש)": "עב-חוץ (לא מחושב)",
     "חופש.ח": "חופש.ח",
     "חופש": "חופש",
     "מחלה": "מחלה",
@@ -156,8 +160,12 @@ def _split_single_space_date_row(line: str) -> list[str]:
     if len(times) == 2:
         entry, exit_ = times
     elif len(times) == 1:
-        # A single time token cannot be classified as entry or exit: mark it explicitly
-        entry, exit_ = times[0], "?"
+        if hours_tokens:
+            # A single time token alongside a decimal hours column cannot be classified as entry or exit
+            entry, exit_ = times[0], "?"
+        else:
+            # Single time token without decimal hours represents exit-only (WFH duration)
+            entry, exit_ = "", times[0]
     else:
         entry, exit_ = "", ""
     return [parts[0], parts[1], entry, exit_, status, hours]
@@ -245,6 +253,8 @@ def parse_attendance_text(raw_text: str, fill_gaps: bool = True) -> list[Attenda
         stripped = raw_line.strip()
         if not stripped:
             continue
+        # Strip stray leading Hebrew letter glued to a date (e.g. "ב2/11/26") from PDF/web copy-paste
+        stripped = re.sub(r"^[א-ת](?=\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}(?:\s|$))", "", stripped)
 
         cells = _split_row(stripped)
         if _is_header_or_separator(cells):
@@ -349,6 +359,19 @@ def parse_attendance_text(raw_text: str, fill_gaps: bool = True) -> list[Attenda
             elif exit_time and not entry_time and dur:
                 entry_time = _from_minutes(_to_minutes(exit_time) - dur)
                 notes_list.append(f"שעת כניסה חושבה מיציאה - שעות ({hours_clean})")
+            elif exit_time and not entry_time and not dur:
+                work_minutes = _to_minutes(exit_time)
+                if work_minutes > 0:
+                    raw_duration = exit_time
+                    entry_time = "08:00"
+                    exit_time = _from_minutes(_to_minutes(entry_time) + work_minutes)
+                    hours_clean = f"{work_minutes / 60:.2f}"
+                    dur = work_minutes
+                    notes_list.append(
+                        f"עבודה מהבית לפי שעות ביציאה ({raw_duration}) — הוגדר {entry_time}–{exit_time}"
+                    )
+                else:
+                    exit_time = None
         if is_vacation and not entry_time and not exit_time:
             entry_time, exit_time = "08:00", "17:00"
             notes_list.append("חופשה ללא שעות — הוגדר 08:00–17:00 לפי כלל החופשה")
@@ -374,7 +397,7 @@ def parse_attendance_text(raw_text: str, fill_gaps: bool = True) -> list[Attenda
             )
             continue
 
-        if "לא מחושב" in raw_status:
+        if "לא מחושב" in status:
             notes_list.append("לא מחושב")
         if entry_time and exit_time and dur and hours_clean:
             span = (_to_minutes(exit_time) - _to_minutes(entry_time)) % (24 * 60)
